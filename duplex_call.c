@@ -86,6 +86,7 @@ void duplex_reset(duplex_call_t *s)
     s->pp_crc=s->trn_crc=0;
     s->down_index=s->down_mask=s->down_failed=0;
     dil_rx_init(&s->dil);
+    s->p4_index=s->p4_active=0;
     s->v8_end=UINT32_MAX;
     s->end=t+MS(12000);
 #else
@@ -267,6 +268,32 @@ static void receive_down(duplex_call_t *s,int8_t right)
     if(s->down_failed){s->end=s->t;s->stage=DONE;}
 }
 
+/* Feed actual right-channel PCM through the phase-4 receiver. Stage
+ * boundaries remain locally timed; the receive pipeline spans them. */
+#if defined(__clang__) && defined(__arm__) && !defined(__APPLE__)
+__attribute__((minsize))
+#endif
+__attribute__((noinline))
+static void receive_p4(duplex_call_t *s,int8_t right)
+{
+    unsigned t=s->t-1,n=s->p4_index;
+    const call_event_t *e=&s->answer.e[13+n];
+    if(t<e->start)return;
+    if(t==e->start){
+        if(!n){
+            unsigned count[5];
+            for(unsigned k=0;k<5;k++){
+                const call_event_t *q=&s->answer.e[13+k];
+                count[k]=((q->end-q->start-1)*125>>7)+1;
+            }
+            phase4_init(&s->p4,count);s->p4_active=1;
+        }else phase4_enter(&s->p4);
+    }
+    phase4_push(&s->p4,(s->mute&2)?0:right);
+    if(t+1==e->end)s->p4_index++;
+    if(s->p4.failed){s->end=s->t;s->stage=DONE;}
+}
+
 #endif
 static int8_t lane_sample(call_lane_t *lane,uint32_t t,unsigned *active)
 {
@@ -317,6 +344,7 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
                     }
                 }
             }
+            if(s->down_mask==15&&(!s->p4_active||s->p4.mask!=31)&&s->p4_index<6&&s->t>s->answer.e[13].start)receive_p4(s,*right);
         }
 #else
         if(s->stage<=CJ||s->stage==CI){

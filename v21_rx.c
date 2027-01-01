@@ -112,7 +112,7 @@ void v21_rx_push(v21_rx_t *s,int8_t x)
 #if defined(GBA_V32_LIVE) && defined(__arm__) && !defined(__APPLE__)
 __attribute__((section(".romtext"),noinline))
 #endif
-unsigned v21_v90_offer(const v21_rx_t *s,unsigned pcm_role)
+V21_COLD unsigned v21_v90_offer(const v21_rx_t *s,unsigned pcm_role)
 {
     const uint8_t *m=s->last_menu;
     return s->menu_len==8 && s->menu_matches>=2 && m[0]==0xe0 && m[1]==0xc1 &&

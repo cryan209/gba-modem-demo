@@ -44,6 +44,7 @@ typedef struct {
     uint32_t primary_mask,primary_failed,pp_good,pp_bad,trn_good,trn_bad,pp_crc,trn_crc;
     uint32_t down_mask,down_failed,trnd_good,trnd_bad,jd_frames,jd_bad,jdp_good,jdp_bad,jd_mask,jd_params,trnd_crc,jd_crc;
     uint32_t dil_good,dil_bad,dil_exact,dil_ambiguous,dil_range_crc,dil_received;
+    uint32_t p4_mask,p4_failed,ri_good,bar_good,trn2_good,trn2_bad,mp_frames,mpa_frames,drn,rate_mask,trn2_crc,mp_crc,mpa_crc;
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -146,6 +147,9 @@ static void signal_update(void)
         }
     }
 }
+#ifdef GBA_NEGOTIATE
+__attribute__((section(".romtext"),noinline))
+#endif
 static unsigned lane_group(const call_lane_t *lane)
 {
     if(tones.stage==DONE||lane->index>=lane->count)return 6;
@@ -158,6 +162,26 @@ static unsigned lane_group(const call_lane_t *lane)
     if(q==DATA||q==UP_DATA)return 5;
     return 4;
 }
+#ifdef GBA_NEGOTIATE
+__attribute__((section(".romtext"),noinline))
+static void phase4_panel(void)
+{
+    if(tones.p4_active){
+        DEBUG.p4_mask=tones.p4.mask;DEBUG.p4_failed=tones.p4.failed;
+        DEBUG.ri_good=tones.p4.ri_good;DEBUG.bar_good=tones.p4.bar_good;
+        DEBUG.trn2_good=tones.p4.trn_good;DEBUG.trn2_bad=tones.p4.trn_bad;
+        DEBUG.mp_frames=tones.p4.mp_frames;DEBUG.mpa_frames=tones.p4.mpa_frames;
+        DEBUG.drn=tones.p4.drn;DEBUG.rate_mask=tones.p4.rate_mask;
+        DEBUG.trn2_crc=tones.p4.trn_crc;DEBUG.mp_crc=tones.p4.mp_crc;DEBUG.mpa_crc=tones.p4.mpa_crc;
+    }else{
+        DEBUG.p4_mask=DEBUG.p4_failed=0;
+        DEBUG.ri_good=DEBUG.bar_good=DEBUG.trn2_good=DEBUG.trn2_bad=0;
+        DEBUG.mp_frames=DEBUG.mpa_frames=DEBUG.drn=DEBUG.rate_mask=0;
+        DEBUG.trn2_crc=DEBUG.mp_crc=DEBUG.mpa_crc=0;
+    }
+    for(unsigned n=0;n<5;n++)PAL[143+n]=(DEBUG.p4_mask&(1u<<n))?LIT_R:DIM;
+ }
+#endif
 static void panel_update(void)
 {
     unsigned l=lane_group(&tones.caller),r=lane_group(&tones.answer);
@@ -216,6 +240,7 @@ static void panel_update(void)
     DEBUG.dil_good=tones.dil.good;DEBUG.dil_bad=tones.dil.bad;
     DEBUG.dil_exact=tones.dil.exact;DEBUG.dil_ambiguous=tones.dil.ambiguous;
     DEBUG.dil_range_crc=tones.dil.range_crc;DEBUG.dil_received=tones.dil.symbols;
+    if(tones.p4_active||DEBUG.p4_mask||DEBUG.p4_failed||DEBUG.ri_good)phase4_panel();
     for(unsigned n=0;n<4;n++)PAL[133+n]=(tones.sync_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
     for(unsigned n=0;n<4;n++){
         if(tones.probe_mask&(1u<<n)){DEBUG.probe_energy[n]=tones.probes[n].signal;DEBUG.probe_notches[n]=tones.probes[n].notches;}
@@ -223,8 +248,8 @@ static void panel_update(void)
         PAL[129+n]=(tones.probe_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
     }
     for(unsigned n=0;n<4;n++)PAL[125+n]=(tones.info_mask&(1u<<n))?(n&1?LIT_R:LIT_L):DIM;
-    PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed)?RGB(31,3,3):RGB(31,23,8);
-    PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed)?RGB(31,3,3):PAL[0];
+    PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||DEBUG.p4_failed)?RGB(31,3,3):RGB(31,23,8);
+    PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||DEBUG.p4_failed)?RGB(31,3,3):PAL[0];
 #endif
     DEBUG.tx_left_stage=lane_stage(&tones.caller);DEBUG.tx_right_stage=lane_stage(&tones.answer);
     DEBUG.ui_updates++;DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;DEBUG.cpu_percent=shown_pct;
@@ -262,6 +287,7 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     rect(210,61,4,6,135);rect(218,61,4,6,136);
     rect(226,61,4,6,139);rect(234,61,4,6,140);
     rect(226,69,4,6,141);rect(234,69,4,6,142);
+    for(unsigned n=0;n<5;n++)rect(202+8*n,77,4,6,143+n);
     text(8,145,"A RESTART B STOP L/R MUTE",2,1);
     text(184,145,"TIMEOUT",124,1);
 #else
@@ -335,6 +361,9 @@ static void status(unsigned stage)
 #endif
     DEBUG.stage=stage;
 }
+#ifdef GBA_NEGOTIATE
+__attribute__((section(".romtext"),noinline))
+#endif
 static void reset(void)
 {
     demo_reset(&tones);

@@ -9,6 +9,7 @@
 #include "primary_rx.h"
 #include "pcm_train_rx.h"
 #include "dil_rx.h"
+#include "phase4_rx.h"
 #endif
 typedef struct {
     uint32_t start,end;
@@ -26,10 +27,9 @@ typedef struct {
     uint32_t source_symbols,source_crc,up_symbols,up_crc,dil_crc;
     v21_rx_t rx_low,rx_high;
 #ifdef GBA_NEGOTIATE
-    answer_tone_rx_t tone;
+    union {answer_tone_rx_t tone;info_rx_t info[2];phase4_rx_t p4;}; /* V.8, INFO, Phase 4 do not overlap */
     uint32_t v8_end;
     unsigned caller_v8,answer_v8,v8_result,mute;
-    info_rx_t info[2];
     unsigned info_mask,info_failed;
     union {probe_rx_t probe;sync_rx_t sync;primary_rx_t primary;pcm_train_rx_t down;}; /* mutually exclusive receive stages */
     probe_result_t probes[4];
@@ -40,6 +40,7 @@ typedef struct {
     uint32_t pp_crc,trn_crc;
     unsigned down_index,down_mask,down_failed;
     dil_rx_t dil;
+    unsigned p4_index,p4_active;
 #endif
 } duplex_call_t;
 void duplex_reset(duplex_call_t *s);

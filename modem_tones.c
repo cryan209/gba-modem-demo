@@ -103,6 +103,9 @@ static unsigned is_digital(unsigned stage)
         stage==RI||stage==UP_CPT||stage==RI_BAR||stage==TRN2D||
         stage==MP||stage==MPA||stage==ED||stage==B1D||stage==DATA;
 }
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__) && defined(__clang__)
+__attribute__((minsize,noinline))
+#endif
 void tones_enter(modem_tones_t *s,unsigned stage)
 {
     unsigned prev=s->stage, prev_slot=s->pcm_slot;
@@ -132,6 +135,9 @@ void tones_enter(modem_tones_t *s,unsigned stage)
     if(stage==UP_TRN||stage==UP_CPT) {s->up_scrambler=0;s->up_diff=0;}
     if(stage==DATA)s->flag_pos=0;
 }
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 void tones_reset(modem_tones_t *s) {
     s->source_symbols=0;s->source_crc=UINT32_C(2166136261);
     s->up_symbols=0;s->up_crc=UINT32_C(2166136261);s->stage=DONE;
@@ -388,6 +394,7 @@ int8_t tones_render(modem_tones_t *s)
                   38*wave(&s->phase2,STEP(dial_high[d])));
         break;
     }
+    #ifndef GBA_NEGOTIATE
     case BIS_MRE:
         /* V.8bis Table 1/2, initiating MRe at -13.5 dB relative level. */
         if(p<MS(400))v=Q14(10*wave(&s->phase,STEP(1375))+10*wave(&s->phase2,STEP(2002)));
@@ -407,6 +414,7 @@ int8_t tones_render(modem_tones_t *s)
         if(s->bit_clock>=RATE){s->bit_clock-=RATE;s->bit++;}
         break;
     }
+    #endif
     case ANSAM:
         /* V.8 ANSam/: 2100 Hz, 15 Hz AM at 20%, reversals every 450 ms. */
         if(p==s->hop) { s->phase+=HALF; s->hop+=MS(450); }

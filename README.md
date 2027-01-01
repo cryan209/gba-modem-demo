@@ -2,7 +2,7 @@
 
 A bare-metal ARM7TDMI dial-up modem sound synthesizer for the Game Boy
 Advance. The main ROM carries out receiver-driven V.8 startup followed
-by a V.90 Phase 2 INFO/probe receiver, initial Phase 3 sync/PP/TRN and downstream TRN1d/Jd/J'd and DIL measurement, followed by scripted later training and simultaneous data-mode sounds.
+by a V.90 Phase 2 INFO/probe receiver, initial Phase 3 sync/PP/TRN and downstream TRN1d/Jd/J'd reception, DIL measurement and initial Phase 4 reception, followed by scripted later training and simultaneous data-mode sounds.
 There are no prerecorded audio samples, no external line audio and no
 actual telephone or network connection. The stereo ROM also contains a
 live fixed-point V.21 receiver which demodulates its internal V.8 signals.
@@ -31,7 +31,7 @@ presents both sides of a simulated V.90 startup, from dial tone to
 downstream data-mode flags. Most stages are presented successively in mono, with the answer tone
 remaining audible during the initial CM and Ri continuing while CPt is
 transmitted. The original stereo monitor used a fixed schedule; the main v0.4.0 ROM
-uses actual V.8 receiver results to advance startup. From v0.13.0, all four V.90 Phase 2 INFO messages must also decode successfully before training. Since v0.15.0, probe spectra and L1/L2 power ratios are also validated, while probe timing remains locally scheduled. Since v0.16.0, initial Phase 3 S/Sbar and Sd/Sdbar require actual spectral and phase-reversal validation; PP/TRN and downstream TRN1d/Jd/J'd were added in v0.17/v0.18. DIL measurement qualifies Phase 4 from v0.19; later training remains scripted. A gentle three-tap FIR on the digital speaker
+uses actual V.8 receiver results to advance startup. From v0.13.0, all four V.90 Phase 2 INFO messages must also decode successfully before training. Since v0.15.0, probe spectra and L1/L2 power ratios are also validated, while probe timing remains locally scheduled. Since v0.16.0, initial Phase 3 S/Sbar and Sd/Sdbar require actual spectral and phase-reversal validation; PP/TRN and downstream TRN1d/Jd/J'd were added in v0.17/v0.18. DIL measurement qualifies Phase 4 from v0.19; Ri/Ri-bar, TRN2d and MP/MP' are received from v0.20. Other late training remains scripted. A gentle three-tap FIR on the digital speaker
 monitor and full-range DIL scaling reduce the harshness and avoid clipping;
 the DS0 codeword stream is unmodified.
 
@@ -982,3 +982,45 @@ This is local, nominal-timing DIL measurement with the known measurement
 descriptor and monitor filter, not blind DIL acquisition, arbitrary
 Ja descriptors, a channel equalizer, or V.90 impairment compensation.
 Ja reception, Phase 4 and full V.90 data reception remain outstanding.
+
+
+## Received Phase 4 Ri, Ri-bar, TRN2d, MP and MP' (v0.20.0)
+
+The full-call ROM now checks the actual downstream PCM beyond DIL.
+A three-sample inverse filter (six times the centre minus both neighboring
+filtered samples) cancels both adjacent source symbols; the remaining
+second-neighbor interference is bounded for the nominal two-level
+training constellation. The receiver slices the actual sign and magnitude,
+then descrambles each six-symbol frame in the correct sign-then-magnitude
+order. No TX bit or codeword state is consumed. The first two Ri positions
+are ignored because DIL used a different monitor gain; the remaining
+Ri and all 24 Ri-bar positions must qualify, including the phase reversal.
+
+TRN2d checks every descrambled one. MP and MP' are parsed from 96-bit
+Type-0 framed messages: sync, start/fill bits, rate and trellis fields,
+acknowledgement and CRC-16. All repeated frames must equal the first
+CRC-valid message in their respective stage; MP' must preserve the MP
+parameters and assert acknowledgement. Five separate RX lamps on the
+Phase 4 row report actual acceptance. Muting any receive stage stops
+progression; the receive pipeline spans boundaries by two DS0 symbols.
+
+- ARM result: 3,304 Ri and 24 Ri-bar positions, 8,004/8,004 TRN2d
+  bits, 64 valid MP and 64 MP' frames (DRN 14, upstream rate mask
+  `1FFF`). Packed-byte frame CRC checking and six-bit-at-a-time GPC
+  descrambling avoid excessive ARM7 work. Decoded 12-bit-word FNV hashes
+  `135c88bc`, `6a2a58c5`, `9918a445`.
+- Independent source with 32 randomized parameter sets: 76,800 TRN2d
+  bits, 128 MP and 128 MP' frames accepted. 192 corrupt/missing signals
+  rejected (mute, no reversal, TRN bit error, invalid CRC, missing ACK,
+  inconsistent repeated MP). Native V.90 and V.92 captures independently
+  qualify 1,606 and 952 received Ri positions respectively and both
+  24-symbol Ri-bar reversals. The native captures use different later
+  constellations, so their TRN/MP reception is not claimed here.
+- All prior gates and source/audio CRCs remain identical. The normal
+  call, restart and five extra ARM receiver-mute controls pass at real
+  time in mGBA: 7,921/8,192 cycles worst (96.69%), 48.12% average,
+  zero audio deadline misses. Physical hardware has not been timed.
+
+Ja and upstream CPt/CP/CP' decoding, independent timing recovery and
+general adaptive channel/equalizer support, MP Type 1, downstream
+ED/B1/data, and full live V.90 payload receive remain outstanding.

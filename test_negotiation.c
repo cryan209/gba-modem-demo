@@ -36,10 +36,15 @@ static void run(demo_t *s,unsigned fault)
             const call_event_t *e=&s->caller.e[12+n];
             s->mute=(s->t>=e->start&&s->t<e->end)?1:0;
         }
-        if(fault>=21&&s->v8_result==1){
+        if(fault>=21&&fault<25&&s->v8_result==1){
             unsigned n=fault-21;
             const call_event_t *e=&s->answer.e[9+n];
             s->mute=(s->t>=e->start+(n?4:0)&&s->t<e->end)?2:0;
+        }
+        if(fault>=25&&s->v8_result==1){
+            unsigned n=fault-25;
+            const call_event_t *e=&s->answer.e[13+n];
+            s->mute=(s->t>=e->start+4&&s->t<e->end)?2:0;
         }
         int8_t x,y;demo_next(s,&x,&y);
     }
@@ -47,6 +52,8 @@ static void run(demo_t *s,unsigned fault)
 int main(void)
 {
     demo_t normal,s;run(&normal,0);
+    printf("P4 %x fail %u ri %u bar %u trn %u/%u MP %u/%u drn %u mask %x\n",normal.p4.mask,normal.p4.failed,normal.p4.ri_good,normal.p4.bar_good,normal.p4.trn_good,normal.p4.trn_bad,normal.p4.mp_frames,normal.p4.mpa_frames,normal.p4.drn,normal.p4.rate_mask);
+    if(normal.p4.mask!=31||normal.p4.failed||normal.p4.ri_good!=3304||normal.p4.bar_good!=24||normal.p4.trn_good!=8004||normal.p4.trn_bad||normal.p4.mp_frames!=64||normal.p4.mpa_frames!=64||normal.p4.drn!=14||normal.p4.rate_mask!=0x1fff)return 9;
     if(normal.v8_result!=1 || normal.rx_low.ci!=4 || normal.rx_low.cm<2 ||
        normal.down_mask!=15||normal.dil.good!=120||normal.dil.bad||normal.dil.exact!=65||normal.dil.ambiguous!=55||normal.down.trn_good!=20004||normal.down.trn_bad||normal.down.frames!=8||normal.down.frame_bad||normal.down.prime_good!=12||normal.down.prime_bad||normal.primary_mask!=3||normal.pp_good!=200||normal.pp_bad||normal.trn_good!=4000||normal.trn_bad||normal.sync_mask!=15||normal.probe_mask!=15||normal.info_mask!=15 || normal.rx_high.jm<2 || normal.rx_low.cj!=1 || !normal.source_symbols)return 1;
     for(unsigned i=1;i<=5;i++){
@@ -96,5 +103,10 @@ int main(void)
     }
     printf("Downstream TRN %u, Jd %u CRC valid, Jd prime %u zero bits\n",normal.down.trn_good,normal.down.frames,normal.down.prime_good);
     printf("DIL %u good, %u bad, %u exact, %u ambiguous, %u samples, CRC %08x\n",normal.dil.good,normal.dil.bad,normal.dil.exact,normal.dil.ambiguous,normal.dil.symbols,normal.dil.range_crc);
+    for(unsigned k=0;k<5;k++){
+        run(&s,25+k);
+        if(!s.p4_active||s.p4.failed!=k+1||s.p4.mask!=(1u<<k)-1)return 9;
+        printf("Missing phase 4 signal %u: following phase blocked PASS\n",k);
+    }
     return 0;
 }
