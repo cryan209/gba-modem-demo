@@ -109,17 +109,22 @@ $(V32_BUILD):
 	mkdir -p $@
 $(V32_BUILD)/boot.o: boot.s | $(V32_BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
-$(V32_BUILD)/main.o: compare_main.c v32_live.h font5x7.h | $(V32_BUILD)
+$(V32_BUILD)/main.o: compare_main.c v32_live.h v21_rx.h font5x7.h | $(V32_BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -DGBA_V32_LIVE -c $< -o $@
-$(V32_BUILD)/live.o: v32_live.c v32_live.h v32_fixture.h sine256.h | $(V32_BUILD)
+$(V32_BUILD)/live.o: v32_live.c v32_live.h v32_fixture.h v21_rx.h sine256.h | $(V32_BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
-$(V32_BUILD)/live.elf: $(V32_BUILD)/boot.o $(V32_BUILD)/main.o $(V32_BUILD)/live.o gba.ld
+$(V32_BUILD)/v21_rx.o: v21_rx.c v21_rx.h | $(V32_BUILD)
+	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
+$(V32_BUILD)/live.elf: $(V32_BUILD)/boot.o $(V32_BUILD)/main.o $(V32_BUILD)/live.o $(V32_BUILD)/v21_rx.o gba.ld
 	$(LD_ARM) -T gba.ld -Map $(V32_BUILD)/live.map $(filter %.o,$^) -o $@
 $(V32_BUILD)/baud-modem-v32bis-live.gba: $(V32_BUILD)/live.elf fix_header.py
 	$(OBJCOPY_ARM) -O binary $< $@
 	python3 fix_header.py $@
-$(V32_BUILD)/test_v32_live: test_v32_live.c v32_live.c v32_fixture.h v32_live.h | $(V32_BUILD)
-	$(CC) -O2 -I$(MGBA_PREFIX)/include test_v32_live.c v32_live.c -L$(MGBA_PREFIX)/lib -lmgba -Wl,-rpath,$(MGBA_PREFIX)/lib -o $@
-test-v32-live: v32-live $(V32_BUILD)/test_v32_live
+$(V32_BUILD)/test_v32_live: test_v32_live.c v32_live.c v21_rx.c v32_fixture.h v32_live.h v21_rx.h | $(V32_BUILD)
+	$(CC) -O2 -I$(MGBA_PREFIX)/include test_v32_live.c v32_live.c v21_rx.c -L$(MGBA_PREFIX)/lib -lmgba -Wl,-rpath,$(MGBA_PREFIX)/lib -o $@
+$(V32_BUILD)/test_v32_v21_rx: test_v21_rx.c v21_rx.c v21_rx.h | $(V32_BUILD)
+	$(CC) -O2 -Wall -Wextra test_v21_rx.c v21_rx.c -lm -o $@
+test-v32-live: v32-live $(V32_BUILD)/test_v32_live $(V32_BUILD)/test_v32_v21_rx
+	$(V32_BUILD)/test_v32_v21_rx
 	$(V32_BUILD)/test_v32_live $(V32_BUILD)/baud-modem-v32bis-live.gba
 	python3 verify_v32_live.py

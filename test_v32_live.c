@@ -29,8 +29,44 @@ static void advance(v32_live_t *s,unsigned until){
 static void compare_hold(struct mCore *c,v32_live_t *s){
     advance(s,rd(c,3));assert(s->crc==rd(c,4)&&s->source_crc==rd(c,5));
 }
+/* Independent floating-point waveforms, not the modem's DDS, give
+ * positive and cross-mode negative controls for all three detectors. */
+static void check_acq(void){
+    unsigned cases=0;const double pi=3.141592653589793;
+    for(unsigned kind=0;kind<3;kind++)for(unsigned wave=0;wave<5;wave++)
+        for(unsigned amp=18;amp<=42;amp+=12)for(unsigned phase=0;phase<8;phase++){
+            v32_acq_rx_t d;v32_acq_init(&d,kind);
+            double shift=2*pi*phase/8;
+            for(unsigned n=0;n<640;n++){
+                double t=2*pi*n/8000, a=0;
+                if(wave==0)a=amp*sin(1800*t+shift);
+                if(wave==1||wave==2)a=amp*(sin(600*t+shift)+sin(3000*t-shift));
+                if(wave==2)a+=1.41421356237*amp*sin(1800*t+shift*.5);
+                if(wave==3)a=amp*sin(2100*t+shift);
+                if(a>127)a=127;if(a< -127)a=-127;
+                v32_acq_push(&d,(int8_t)lrint(a));
+            }
+            assert(d.detected==(kind==wave));cases++;
+        }
+    printf("Independent acquisition waveforms: %u A/C, AC and S positive/negative cases PASS\n",cases);
+}
+static void wait_timeout(struct mCore *c,blip_t *l,blip_t *r,unsigned mask){
+    c->setKeys(c,mask);
+    for(unsigned i=0;i<1600&&rd(c,2)!=REF_END;i++){
+        c->runFrame(c);blip_clear(l);blip_clear(r);
+    }
+    assert(rd(c,2)==REF_END&&rd(c,13)==0&&rd(c,17)==0&&rd(c,9)==0);
+    assert(c->busRead16(c,0x05000000+2*191)==(31|(4<<5)|(4<<10)));
+    c->setKeys(c,0);c->runFrame(c);key(c,2);
+}
+static void wait_result(struct mCore *c,blip_t *l,blip_t *r,unsigned idx){
+    for(unsigned i=0;i<1000&&!rd(c,idx);i++){
+        c->runFrame(c);blip_clear(l);blip_clear(r);
+    }
+    assert(rd(c,idx)==1);
+}
 int main(int argc,char **argv){
-    assert(argc==2);v32_lane_t s;v32_lane_start(&s,0);int re,im;
+    assert(argc==2);check_acq();v32_lane_t s;v32_lane_start(&s,0);int re,im;
     for(unsigned i=0;i<V32_CALLER_STARTUP;i++)v32_lane_symbol(&s,&re,&im);
     assert(s.train_crc==V32_CALLER_TRAIN_CRC);
     FILE *native=fopen("reference/v32-live/caller-native-symbols.txt","r");assert(native);
@@ -83,11 +119,36 @@ int main(int argc,char **argv){
     /* An actual sustained transmitter: no finite data fixture, selectable
      * DTE bit source, scrambler/filter/trellis run continuously. */
     key(c,4);assert(rd(c,1)==1);
-    key(c,1);
-    for(unsigned i=0;i<3600;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
+    blip_clear(l);blip_clear(r);c->setKeys(c,1);c->runFrame(c);c->setKeys(c,0);
+    FILE *hf=fopen("build/v32-live/hold-speaker.wav","wb");assert(hf);header(hf,0);
+    unsigned hf_frames=0;
+    for(unsigned i=0;i<3600;i++){
+        if(i<700){
+            short x[4096],y[4096];int n=blip_read_samples(l,x,4096,0),m=blip_read_samples(r,y,4096,0);assert(n==m);
+            for(int j=0;j<n;j++){wav16(hf,x[j]);wav16(hf,y[j]);}hf_frames+=n;
+        }else{blip_clear(l);blip_clear(r);}
+        c->runFrame(c);
+    }
+    fseek(hf,0,SEEK_SET);header(hf,hf_frames);fclose(hf);
     assert(rd(c,2)==REF_DATA&&rd(c,13)>V32_DATA_SYMBOLS&&rd(c,17)>V32_DATA_SYMBOLS);
     assert(rd(c,19)==V32_DATA&&rd(c,20)==V32_DATA&&rd(c,9)==0);
     v32_live_t hold;v32_live_start(&hold,1);compare_hold(c,&hold);
+    assert(rd(c,23)==0x1ff&&rd(c,24)==1&&rd(c,25)==1&&rd(c,26)==1);
+    assert(rd(c,27)==hold.rx_low.bit_count&&rd(c,28)==hold.rx_high.bit_count);
+    assert(rd(c,29)==hold.rx_low.bit_crc&&rd(c,30)==hold.rx_high.bit_crc);
+    assert(rd(c,31)==hold.training_start[0]&&rd(c,32)==hold.training_start[1]);
+    assert(rd(c,33)==hold.rx_low.cm&&rd(c,34)==hold.rx_high.jm);
+    assert(rd(c,35)==hold.rx_low.byte_crc&&rd(c,36)==hold.rx_high.byte_crc);
+    assert(hold.lane[0].train_crc==V32_CALLER_TRAIN_CRC&&hold.lane[1].train_crc==V32_ANSWER_TRAIN_CRC);
+    for(unsigned i=185;i<=190;i++)assert(c->busRead16(c,0x05000000+2*i)==(i==187?(31|(23<<5)|(8<<10)):(6|(31<<5)|(22<<10))));
+    printf("Receiver-driven V.8: CI=%u CM=%u JM=%u CJ=%u; bits %u/%u, A/C acquisition and S both directions; native training CRCs preserved\n",
+        hold.rx_low.ci,hold.rx_low.cm,hold.rx_high.jm,hold.rx_low.cj,rd(c,27),rd(c,28));
+    FILE *timeline=fopen("build/v32-live/hold-times.txt","w");assert(timeline);
+    fprintf(timeline,"%u %u %u %u %u %u %u %u %u %u\n",hold.ci_end,hold.ans_start,hold.ans_end,hold.cm_start,hold.cm_end,hold.cj_end,hold.jm_start,hold.jm_end,hold.training_start[0],hold.training_start[1]);fclose(timeline);
+    v32_live_t ref;v32_live_start(&ref,1);
+    FILE *hr=fopen("build/v32-live/hold-host.raw","wb");assert(hr);
+    for(unsigned i=0;i<8192*11;i++){int8_t a,b;v32_live_next(&ref,&a,&b);fputc((uint8_t)a,hr);fputc((uint8_t)b,hr);}
+    fclose(hr);
     unsigned before=rd(c,13),crc=rd(c,14);
     key(c,0x10);for(unsigned i=0;i<120;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
     assert(rd(c,21)==V32_ALT&&rd(c,13)>before&&rd(c,14)!=crc);
@@ -97,7 +158,25 @@ int main(int argc,char **argv){
     advance(&hold,rd(c,22));v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);
     printf("HOLD: %u / %u transmitted data symbols, pattern %u, %u deadline misses, worst %.2f%%; live pattern-change sample CRCs exact\n",rd(c,13),rd(c,17),rd(c,21),rd(c,9),100.0*rd(c,8)/8192);
     assert(rd(c,8)<8192);screenshot(video);key(c,2);assert(rd(c,2)==REF_READY);
-    key(c,4);assert(rd(c,1)==0);
+    /* Real input interruption: two V.8 failures, then late AC and S
+     * failures. No B1/data symbols may leak out of either transmitter. */
+    for(unsigned mask=0x100;mask<=0x200;mask+=0x100){
+        c->setKeys(c,mask|1);c->runFrame(c);c->setKeys(c,mask);
+        wait_timeout(c,l,r,mask);assert(rd(c,24)==2);
+    }
+    key(c,1);wait_result(c,l,r,24);wait_timeout(c,l,r,0x100);
+    assert(rd(c,24)==1&&rd(c,25)==2);
+    key(c,1);wait_result(c,l,r,25);wait_timeout(c,l,r,0x200);
+    assert(rd(c,24)==1&&rd(c,25)==1&&rd(c,26)==2);
+    puts("ARM receiver fault injection: both V.8 directions, AC acquisition, S synchronization timeout; no data or missed deadline.");
+    key(c,1);
+    for(unsigned i=0;i<1600&&(rd(c,13)<1024||rd(c,17)<1024);i++){
+        c->runFrame(c);blip_clear(l);blip_clear(r);
+    }
+    assert(rd(c,2)==REF_DATA&&rd(c,13)>=1024&&rd(c,17)>=1024&&rd(c,23)==0x1ff&&rd(c,9)==0);
+    v32_live_start(&hold,1);v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);
+    puts("Unmuted fresh redial after all four failures: live data, host CRC exact, no reboot.");
+    key(c,2);key(c,4);assert(rd(c,1)==0);
     /* Separate source-pattern checks through independent lane initialization. */
     uint32_t crc_by_pat[3];
     for(unsigned pattern=0;pattern<3;pattern++){

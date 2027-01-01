@@ -1,4 +1,4 @@
-/* Reference comparison player, not an interoperable modem. */
+/* Front panel for the comparison player and interactive internal V.32bis line. */
 #include "compare_audio.h"
 #ifdef GBA_V32_LIVE
 #include "v32_live.h"
@@ -31,8 +31,15 @@ static unsigned pattern;
 #define PAT_PRBS 182
 #define PAT_ALT 183
 #define PAT_FLAG 184
-static void rect(unsigned x,unsigned y,unsigned w,unsigned h,unsigned c);
-static void digit(unsigned x,unsigned y,unsigned base){
+#define RX_CI 185
+#define RX_CM 186
+#define RX_JM 187
+#define RX_CJ 188
+#define RX_AC 189
+#define RX_S 190
+#define RX_FAIL 191
+__attribute__((section(".romtext"),noinline)) static void rect(unsigned x,unsigned y,unsigned w,unsigned h,unsigned c);
+__attribute__((section(".romtext"),noinline)) static void digit(unsigned x,unsigned y,unsigned base){
     rect(x+1,y,4,1,base);rect(x+5,y+1,1,2,base+1);
     rect(x+5,y+4,1,2,base+2);rect(x+1,y+6,4,1,base+3);
     rect(x,y+4,1,2,base+4);rect(x,y+1,1,2,base+5);
@@ -47,13 +54,13 @@ static void counter(unsigned base,unsigned n,unsigned color){
     }
 }
 #endif
-static void pixel(unsigned x,unsigned y,unsigned c){
+__attribute__((section(".romtext"),noinline)) static void pixel(unsigned x,unsigned y,unsigned c){
     if(x>=240||y>=160)return;
     volatile uint16_t *p=VRAM+y*120+x/2;
     uint16_t old=*p;
     *p=(uint16_t)((x&1)?((old&255)|(c<<8)):((old&0xff00)|c));
 }
-static void text(unsigned x,unsigned y,const char *s,unsigned c,unsigned scale){
+__attribute__((section(".romtext"),noinline)) static void text(unsigned x,unsigned y,const char *s,unsigned c,unsigned scale){
     for(;*s;s++,x+=6*scale){
         unsigned i=(unsigned char)*s;
         if(i<32||i>90)continue;
@@ -63,10 +70,10 @@ static void text(unsigned x,unsigned y,const char *s,unsigned c,unsigned scale){
                     pixel(x+j*scale+dx,y+k*scale+dy,c);
     }
 }
-static void rect(unsigned x,unsigned y,unsigned w,unsigned h,unsigned c){
+__attribute__((section(".romtext"),noinline)) static void rect(unsigned x,unsigned y,unsigned w,unsigned h,unsigned c){
     for(unsigned j=0;j<h;j++)for(unsigned i=0;i<w;i++)pixel(x+i,y+j,c);
 }
-static void draw(void){
+__attribute__((section(".romtext"),noinline)) static void draw(void){
     R16(0x04000000)=0x0404;R16(0x04000020)=0x100;R16(0x04000026)=0x100;
     for(unsigned i=0;i<240*160/2;i++)VRAM[i]=0;
     PAL[0]=RGB(1,3,5);PAL[1]=GREEN;PAL[2]=INK;PAL[3]=AMBER;
@@ -74,8 +81,11 @@ static void draw(void){
     text(8,1,"BAUD V.32BIS",1,2);
     text(153,2,"AUTO",MODE_AUTO,1);text(183,2,"HOLD",MODE_HOLD,1);
     text(153,11,"PRBS",PAT_PRBS,1);text(183,11,"55",PAT_ALT,1);text(201,11,"FLAG",PAT_FLAG,1);
-    text(8,18,"TX 14400 / 2400 BD",2,1);text(140,18,"SIM LINE - NO RX",3,1);
-    text(8,27,"CALLER L / TX",1,1);text(128,27,"ANSWER R / TX",3,1);
+    text(8,18,"TX 14400 / 2400 BD",2,1);text(124,18,"RX",2,1);
+    text(140,18,"CI",RX_CI,1);text(156,18,"CM",RX_CM,1);
+    text(172,18,"JM",RX_JM,1);text(188,18,"CJ",RX_CJ,1);
+    text(204,18,"AC",RX_AC,1);text(222,18,"S",RX_S,1);
+    text(8,27,"CALLER L / TX",1,1);text(101,27,"SIM",2,1);text(128,27,"ANSWER R / TX",3,1);
     static const char *const left[]={"IDLE","DIAL","CI","CM","CJ","A / C","S / S-BAR","TRN","R1 / R2 / E","B1","DATA 128 QAM"};
     static const char *const right[]={"IDLE","WAIT","ANSAM","JM","WAIT CJ","AC / CA","S / S-BAR","TRN","R / R3 / E","B1","DATA 128 QAM"};
     for(unsigned i=0;i<V32_PHASES;i++){
@@ -88,7 +98,7 @@ static void draw(void){
     for(unsigned j=0;j<2;j++)for(unsigned i=0;i<12;i++){
         unsigned c=32+j*12+i;PAL[c]=DIM;rect(8+120*j+8*i,136,6,5,c);
     }
-    text(8,148,"A DIAL B STOP SEL MODE D-PAD DATA",2,1);
+    text(8,148,"A DIAL B STOP SEL D-PAD L/R RX",2,1);text(210,148,"FAIL",RX_FAIL,1);
 #else
     text(8,4,"BAUD MODEM",1,2);
     text(8,22,"NATIVE CALL REFERENCE PLAYER",3,1);
@@ -119,7 +129,22 @@ static void panel(unsigned left,unsigned right){
     PAL[PAT_PRBS]=mode&&pattern==V32_PRBS?GREEN:DIM;
     PAL[PAT_ALT]=mode&&pattern==V32_ALT?GREEN:DIM;
     PAL[PAT_FLAG]=mode&&pattern==V32_FLAGS?GREEN:DIM;
+    unsigned ci=mode&&call.rx_low.ci,cm=mode&&call.rx_low.cm,jm=mode&&call.rx_high.jm,cj=mode&&call.rx_low.cj;
+    PAL[RX_CI]=ci?GREEN:DIM;PAL[RX_CM]=cm?GREEN:DIM;
+    PAL[RX_JM]=jm?AMBER:DIM;PAL[RX_CJ]=cj?GREEN:DIM;
+    PAL[RX_AC]=mode&&call.acq_result==1?GREEN:DIM;
+    PAL[RX_S]=mode&&call.sync_result==1?GREEN:DIM;
+    PAL[RX_FAIL]=mode&&call.stage==REF_END&&(call.v8_result==2||call.acq_result==2||call.sync_result==2)?RGB(31,4,4):PAL[0];
     DBG[19]=lp;DBG[20]=rp;DBG[21]=pattern;
+    DBG[23]=(ci?1:0)|(cm?2:0)|(jm?4:0)|(cj?8:0)|
+        (call.tone.detected?16:0)|(call.ac[0].detected?32:0)|(call.ac[1].detected?64:0)|
+        (call.sync[0].detected?128:0)|(call.sync[1].detected?256:0);
+    DBG[24]=call.v8_result;DBG[25]=call.acq_result;DBG[26]=call.sync_result;
+    DBG[27]=call.rx_low.bit_count;DBG[28]=call.rx_high.bit_count;
+    DBG[29]=call.rx_low.bit_crc;DBG[30]=call.rx_high.bit_crc;
+    DBG[31]=call.training_start[0];DBG[32]=call.training_start[1];
+    DBG[33]=call.rx_low.cm;DBG[34]=call.rx_high.jm;
+    DBG[35]=call.rx_low.byte_crc;DBG[36]=call.rx_high.byte_crc;
     for(unsigned lane=0;lane<2;lane++){
         DBG[11+lane*4]=call.lane[lane].train_count;DBG[12+lane*4]=call.lane[lane].train_crc;
         DBG[13+lane*4]=call.lane[lane].data_count;DBG[14+lane*4]=call.lane[lane].data_crc;
@@ -135,7 +160,7 @@ static void panel(unsigned left,unsigned right){
 }
 void gba_main(void){
     R16(0x04000208)=0;R16(0x04000102)=0;R16(0x04000106)=0;R16(0x0400010a)=0;
-    for(unsigned i=0;i<=22;i++)DBG[i]=0;
+    for(unsigned i=0;i<=36;i++)DBG[i]=0;
     DBG[0]=0x434f4d50;
 #ifdef GBA_V32_LIVE
     mode=1; /* Real-time HOLD is the normal interactive experience. */
@@ -168,6 +193,10 @@ void gba_main(void){
 #endif
         }
         if(press&2){call.stage=REF_READY;panel(0,0);}
+#ifdef GBA_V32_LIVE
+        unsigned held=(~R16(0x04000130))&0x300;
+        call.mute=((held>>9)&1)|((held>>7)&2);
+#endif
         unsigned live=call.stage>=REF_DIAL&&call.stage<REF_END;
         uint32_t aw=0,bw=0;
         for(unsigned i=0;i<4;i++){
@@ -187,7 +216,7 @@ void gba_main(void){
             }
         }
 #endif
-        if(++blocks==64||(live&&call.stage==REF_END)){
+        if((++blocks>=64&&(uint16_t)(R16(0x04000108)-began)<5100)||(live&&call.stage==REF_END)){
             panel((lp*12+127)>>7,(rp*12+127)>>7);blocks=lp=rp=0;
         }
         unsigned elapsed=(uint16_t)(R16(0x04000108)-began);

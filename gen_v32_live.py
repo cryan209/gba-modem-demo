@@ -87,7 +87,8 @@ rrc=(ROOT/'spandsp-master/src/v17_v32bis_tx_rrc.h').read_text()
 coeff=list(map(float,re.findall(r'TX_PULSESHAPER_SCALE\(\s*([-+]?\d+\.\d+)f\)',rrc)))
 assert len(coeff)==90
 s+=ary('v32_rrc',[round(x*16384) for x in coeff],'int16_t',9)
-s+=ary('v32_caller_bits',list(pack(bits)))
+s+='#if defined(__arm__) && !defined(__APPLE__)\n#define V32_ROM __attribute__((section(".romsymbols")))\n#else\n#define V32_ROM\n#endif\n'
+s+=ary('v32_caller_bits',list(pack(bits))).replace('v32_caller_bits[] =','v32_caller_bits[] V32_ROM =')
 s+=f'#define V32_DATA_SYMBOLS {len(idx)}u\n#define V32_CALLER_STARTUP {len(c)}u\n#define V32_ANSWER_STARTUP {len(a)}u\n'
 for name,seq in [('CALLER_TRAIN',c),('ANSWER_TRAIN',a),('CALLER_DATA',cd),('ANSWER_DATA',ad)]:
     s+=f'#define V32_{name}_CRC 0x{crc(seq):08x}u\n'

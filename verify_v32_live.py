@@ -64,3 +64,52 @@ for lane,regions in ((0,((7840,4,bytes.fromhex("00c1"),10),(20160,6,menu,10),(31
             total+=len(actual)
 assert total==780
 print("V.21 actual speaker: 780/780 CI/CM/JM/CJ framed bits exact; V.32bis/V.22bis menu.")
+
+
+# HOLD: independently decode the new receiver-driven call from mGBA's
+# speaker, not the internal RX counters. The timestamps only locate the
+# dynamically negotiated transmit windows; no expected bits feed decoding.
+with wave.open(str(root/'build/v32-live/hold-speaker.wav'),'rb') as w:
+    haudio=array.array('h',w.readframes(w.getnframes()))
+if sys.byteorder!='little':haudio.byteswap()
+hr=array.array('b',(root/'build/v32-live/hold-host.raw').read_bytes())
+ci_end,ans_start,ans_end,cm_start,cm_end,cj_end,jm_start,jm_end,c_start,a_start=map(int,(root/'build/v32-live/hold-times.txt').read_text().split())
+def hsample(lane,source,delay):
+    return haudio[((prefix+(source*128+124)//125)*4+delay)*2+lane]
+def hcorr(d):
+    scores=[]
+    for lane,start in ((0,cm_start+500),(1,ans_start+500),(1,a_start+500),(0,c_start+500),(0,c_start+35000)):
+        indices=[prefix+((start+k)*128+124)//125 for k in range(800)]
+        scores.append(corr([hr[i*2+lane] for i in indices],[haudio[(4*i+d)*2+lane] for i in indices]))
+    return scores
+hd=max(range(0,160),key=lambda d:sum(hcorr(d)))
+assert min(hcorr(hd))>.96,(hd,hcorr(hd))
+def bits_from_speaker(lane,start,nb):
+    f0,f1=(1850,1650) if lane else (1180,980)
+    out=[]
+    for pos in range(nb):
+        x=[hsample(lane,start+k,hd) for k in range(round(pos*8000/300)+3,round((pos+1)*8000/300)-3)]
+        def strength(f):return abs(sum(a*cmath.exp(2j*math.pi*f*k/8000) for k,a in enumerate(x)))
+        out.append(int(strength(f1)>strength(f0)))
+    return out
+def frame_bits(payload,pre):
+    return [1]*pre+[bit for b in payload for bit in [0]+[(b>>i)&1 for i in range(8)]+[1]]
+n_total=0
+for lane,start,end,bits in ((0,7840,ci_end,frame_bits(bytes.fromhex("00c1"),10)),
+    (0,cm_start,cm_end,frame_bits(menu,10)),(0,cm_end,cj_end,frame_bits(bytes(3),0)),
+    (1,jm_start,jm_end,frame_bits(menu,10))):
+    frames=(end-start)*300//8000//len(bits)
+    assert frames>=1
+    n_total+=frames*len(bits)
+    assert bits_from_speaker(lane,start,frames*len(bits))==bits*frames,(lane,start,frames)
+print(f"HOLD actual speaker: {n_total} decoded complete V.8 bits independently, common FIFO delay {hd}, correlations {hcorr(hd)}.")
+def energies(lane,start):
+    x=[hsample(lane,start+k,hd) for k in range(80)]
+    e=sum(a*a for a in x)
+    return [abs(sum(a*cmath.exp(2j*math.pi*f*k/8000) for k,a in enumerate(x)))**2/e for f in (600,1800,3000)]
+a=energies(0,c_start+100);ac=energies(1,a_start+100)
+sc=energies(0,c_start+13400);sa=energies(1,a_start+1900)
+assert a[1]>25 and max(a[0],a[2])<3,a
+assert ac[0]>8 and ac[2]>8 and ac[1]<3,ac
+for v in (sc,sa):assert v[0]>4 and v[1]>10 and v[2]>4,v
+print("HOLD actual speaker: independent A/C, AC and both S spectral signatures verified.")

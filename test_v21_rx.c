@@ -33,8 +33,8 @@ static void simulate(v21_rx_t *rx,const uint8_t *bits,unsigned n,unsigned amp,do
         int x=(int)lrint(amp*sin(phase));
         if(noise)x+=(int)(rng()%5)-2;
         v21_rx_push(rx,(int8_t)x);
-        phase+=TAU*hz/RATE;
-        t+=300.0/RATE;
+        phase+=TAU*hz/rx->rate;
+        t+=300.0/rx->rate;
         if(t>=1.0){t-=1.0;index++;}
     }
     for(unsigned i=0;i<40;i++)v21_rx_push(rx,0);
@@ -108,6 +108,27 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<1024;i++)answer_tone_push(&rx,(int8_t)lrint(65*sin(TAU*hz*i/RATE)));
         if(rx.detected!=(tone==0))return 9;
     }
+    /* Six-byte V.32bis offers at native 8 kHz, both independent tones.
+     * Reject mismatched capabilities and a single menu. */
+    unsigned v32cases=0;
+    for(unsigned high=0;high<2;high++)
+        for(unsigned amp=24;amp<=110;amp+=43)
+            for(unsigned ph=0;ph<16;ph++){
+                v21_rx_t rx;
+                uint8_t menu[6]={0xe0,0xc1,0x05,0x13,0x10,0x2a},bits[70];
+                unsigned n=make_frame(bits,menu,6,0);
+                v21_rx_init_profile(&rx,high,8000,6);
+                simulate(&rx,bits,n,amp,TAU*ph/16,rng()%41,1);
+                if(v21_v32bis_offer(&rx))return 10;
+                simulate(&rx,bits,n,amp,TAU*ph/16,rng()%41,1);
+                if(!v21_v32bis_offer(&rx)||v21_v90_offer(&rx,1)||rx.byte_count!=12)return 11;
+                menu[3]^=1;n=make_frame(bits,menu,6,0);
+                simulate(&rx,bits,n,amp,TAU*ph/16,rng()%41,1);
+                simulate(&rx,bits,n,amp,TAU*ph/16,rng()%41,1);
+                if(rx.menu_matches<2||v21_v32bis_offer(&rx))return 12;
+                v32cases++;
+            }
+    printf("V.32bis 8000 Hz independent six-byte menu/negative tests: %u PASS\n",v32cases);
     printf("V.21 capability, matching-menu, PCM role, and answer-tone controls PASS\n");
     printf("V.21 RX independent synthesized input: %u randomized payload/phase/amplitude cases and four negative controls PASS\n",cases);
     return 0;

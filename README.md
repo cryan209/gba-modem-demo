@@ -441,7 +441,8 @@ speaker frames match the host CRC, A/B controls and full repeat pass.
 Seven training/caller-data windows correlate 0.978–0.983 with the native
 G.711 waveform using a single speaker FIFO delay. 36.38% average and
 59.46% peak audio processing budget; zero missed deadlines. ROM ~21 KiB.
-The actual V.32bis receiver and responsive handshake remain future work.
+The v0.6.0 receiver and responsive handshake were still future work;
+the v0.8.0 HOLD startup below now implements actual receive-dependent transitions.
 
 
 ## Interactive front panels (v0.7.0)
@@ -470,7 +471,8 @@ The V.32bis panel uses palette changes for its dynamic indicators.
 Both are based on the active generator state, not an audio file or a
 wall-clock animation. The comparison cartridge remains a labeled capture
 player. None of the ROMs has external line input or a real network
-connection, and V.32bis training does not yet depend on received signals.
+connection. In v0.7.0 V.32bis used a fixed training schedule; v0.8.0 below
+now adds internal receive-dependent gates.
 
 
 mGBA v0.7 regression: the finite V.32bis source and speaker CRCs are
@@ -481,3 +483,53 @@ host sample CRCs at the exact keypad-change times. Zero audio deadline
 misses, worst block below 70% of budget. The V.90 full-call regression
 checks actual VRAM labels during DIL and concurrent data, all 960 V.8
 bits and both receiver-mute timeout controls; zero audio deadline misses.
+
+
+## Receiver-driven V.32bis HOLD startup (v0.8.0)
+
+**[Download](https://github.com/cryan209/gba-modem-demo/releases/download/v0.8.0/baud-modem-v32bis-live.gba)**
+
+The two endpoints now advance from independently received, generated
+signed 8 kHz line samples:
+
+- CI detected by the answerer starts ANSam; the caller's 2100 Hz
+  correlation detector starts the CM exchange after a guard.
+  Each direction must independently decode two matching six-byte
+  V.32bis/V.22bis CM/JM menus. Reception of CJ ends V.8.
+- The answerer starts its real AC sequence. The caller waits until it
+  detects the 600/3000 Hz AC sidebands, then transmits A/C. The answerer
+  detects the 1800 Hz constant carrier before either lane can advance
+  past the acquisition gate. If needed, the answerer repeats AC and
+  the caller waits in quiet rather than advancing the scheduled trace.
+- Two separate S detectors require **both** sidebands and the 1800 Hz
+  centre energy, distinguishing the adjacent-quadrant S sequence from
+  constant A/C and antipodal AC. Both must detect the received S signal
+  before either endpoint transmits B1 or data.
+- **Hold L or R** to interrupt the corresponding receive path during
+  acquisition. The speaker remains audible, but absent received
+  signals stall the corresponding state and eventually show red FAIL.
+  A fresh A call resets all receiver state. The live RX CI/CM/JM/CJ,
+  AC and S indicators are driven by decoded audio, not TX stages.
+- D-pad HOLD bit-source changes still exercise the actual scrambler,
+  differential coding, trellis and shaper. AUTO remains the unchanged
+  finite native trace and is intentionally not receiver-gated.
+
+The V.32bis TRN, R and E **transmit** sequences continue to follow
+the measured schedule. This is not a complete adaptive 128-QAM receiver
+or actual phone connection: no received data decoding, equalizer,
+continuous timing recovery or line input is implemented.
+
+Tests (mGBA, Jan 1): 360 independent A/C, AC and S waveform controls
+and 96 six-byte menu trials; receiver-driven HOLD decodes CI=2, CM=5,
+JM=3, CJ=1, 440/231 received bits. Independent decoding of the
+actual emulated speaker recovers all 720 complete transmitted V.8
+bits and measures both A/C and S spectral signatures, waveform
+correlation >0.999 with the same FIFO delay on both lanes.
+Native training symbol checksums remain unchanged (9,369 / 9,609);
+over 130,000 data symbols per direction, all three live bit patterns,
+zero audio misses, peak 78.20% of the four-sample cycle budget.
+Four actual keypad receiver interruption tests (both V.8 directions,
+AC and S) all time out, transmit zero B1/data symbols, and show FAIL,
+without an audio deadline miss. A fresh unmuted call after all four
+timeouts reaches data again with matching host sample CRC, no reset.
+The V.90 stereo cartridges retain their original output and V.8 receiver CRCs.
