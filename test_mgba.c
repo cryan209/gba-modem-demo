@@ -216,6 +216,8 @@ int main(int argc,char **argv) {
     printf("ARM ED %u/%u B1 %u/%u data mask %x fail %u symbols %u bits %u frames %u bytes %u bad %u hash %08x stuffed %u bit hash %08x\n",
         read32(core,88),read32(core,89),read32(core,92),read32(core,93),read32(core,90),read32(core,91),read32(core,94),read32(core,95),read32(core,96),read32(core,97),read32(core,98),read32(core,99),read32(core,100),read32(core,101));
     oracle_ok &= expected==0x452c4ae7u && read32(core,88)==24&&!read32(core,89)&&read32(core,90)==3&&!read32(core,91)&&read32(core,92)==2016&&!read32(core,93)&&read32(core,94)==DATA_SAMPLES&&read32(core,95)==DATA_PAYLOAD_BITS&&read32(core,96)==DATA_PAYLOAD_FRAMES&&read32(core,97)==DATA_PAYLOAD_BYTES&&!read32(core,98)&&read32(core,99)==DATA_PAYLOAD_HASH&&read32(core,100)==DATA_PAYLOAD_STUFFED&&read32(core,101)==host.data.bit_hash;
+    printf("ARM Ja %u CRC-valid repeats, fail %u, descriptor pair hash %08x\n",read32(core,102),read32(core,103),read32(core,104));
+    oracle_ok &= read32(core,102)==3&&!read32(core,103)&&read32(core,104)==0x52c3be50u && core->busRead16(core,0x05000000+2*151)==(6|(31<<5)|(22<<10));
     printf("Receiver-driven V.8 result %u, origin %u answer %u, phase 2 starts %u\n",
            read32(core,32),host.caller_v8,host.answer_v8,host.caller.e[5].start);
     oracle_ok &= host.v8_result==1 && read32(core,32)==1 && host.info_mask==15 && read32(core,35)==15 && read32(core,36)==0 && host.probe_mask==15 && read32(core,37)==15 && read32(core,38)==0 && host.sync_mask==15 && read32(core,47)==15 && read32(core,48)==0 && host.down_mask==15 && read32(core,57)==15 && read32(core,58)==0 && read32(core,59)==20004 && read32(core,60)==0 && read32(core,61)==8 && read32(core,62)==0 && read32(core,63)==12 && read32(core,64)==0 && read32(core,65)==host.down.rate_mask && read32(core,66)==host.down.params && read32(core,67)==host.down.trn_crc && read32(core,68)==host.down.jd_crc && host.primary_mask==3 && read32(core,49)==3 && read32(core,50)==0 && read32(core,51)==200 && read32(core,52)==0 && read32(core,53)==4000 && read32(core,54)==0 && read32(core,55)==host.pp_crc && read32(core,56)==host.trn_crc &&
@@ -427,6 +429,24 @@ int main(int argc,char **argv) {
         }
         int good=read32(core,91)!=0 && read32(core,90)==(k?1:0) && read32(core,3)==DONE && read32(core,4)==0;
         printf("ARM B1/data %u muted: actual data blocked %s (mask %x fail %u)\n",k,good?"PASS":"FAIL",read32(core,90),read32(core,91));ok &= good;
+    }
+    {
+        const call_event_t *e=&host.caller.e[14];
+        core->reset(core);core->setKeys(core,0);
+        unsigned target=e->start+4;
+        for(unsigned i=0;i<1600&&read32(core,1)+200<target;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+        }
+        for(unsigned i=0;i<1000000&&read32(core,1)<target;i++)core->step(core);
+        core->setKeys(core,0x200);
+        for(unsigned i=0;i<250;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+            if(read32(core,103))break;
+        }
+        int good=read32(core,103)&&read32(core,50)==3&&read32(core,102)==0&&read32(core,47)==3&&read32(core,3)==DONE&&read32(core,4)==0;
+        printf("ARM Ja muted: Sd/DIL blocked %s\n",good?"PASS":"FAIL");ok &= good;
     }
     core->setKeys(core,0);
 #endif

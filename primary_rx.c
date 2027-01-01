@@ -26,6 +26,9 @@ COLD void primary_rx_init(primary_rx_t *r)
     r->pp_good=r->pp_bad=r->trn_good=r->trn_bad=0;
     r->fit_i=r->fit_q=r->gain_i=r->gain_q=0;
     r->pp_crc=r->trn_crc=2166136261u;r->scrambler=0;
+#ifdef GBA_NEGOTIATE
+    r->ja_q=r->last_k=r->ja_frames=r->ja_bad=0;
+#endif
     for(unsigned i=0;i<66;i++)r->pcm[i]=0;
 }
 COLD void primary_rx_trn(primary_rx_t *r)
@@ -34,6 +37,42 @@ COLD void primary_rx_trn(primary_rx_t *r)
      * the receiver's actual continuous carrier phase and learned gain. */
     r->mode=1;r->symbol=r->pattern=0;r->next_q=r->t*25+1040;r->scrambler=0;
 }
+#ifdef GBA_NEGOTIATE
+/* The nominal local Ja window begins at the source's stage boundary.
+ * Retain the delayed final TRN symbols, GPa state and carrier phase. */
+COLD void primary_rx_ja(primary_rx_t *r)
+{
+    r->ja_q=r->t*25+1040;r->ja_pos=0;r->ja_frames=r->ja_bad=0;
+    r->ja_crc=65535;r->ja_hash=2166136261u;
+    r->ja_first_hash=0;r->ja_head[0]=r->ja_head[1]=0;
+}
+/* Profile 4 Table 12 descriptor is 1260 bits including even fill.
+ * The independent framing table specifies CRC inclusion, sync/start/fill.
+ * Compare repetitions by their actual decoded pair hash. */
+#include "ja_rules.h"
+COLD static void ja_finish(primary_rx_t *r)
+{
+    if(r->ja_crc||((r->ja_head[0]>>18)&255)!=120||
+        ((r->ja_head[1]>>3)&127)!=11||((r->ja_head[1]>>11)&127)!=10)r->ja_bad=1;
+    if(!r->ja_frames)r->ja_first_hash=r->ja_hash;
+    else if(r->ja_hash!=r->ja_first_hash)r->ja_bad=1;
+    if(!r->ja_bad)r->ja_frames++;
+    r->ja_pos=0;r->ja_crc=65535;r->ja_hash=2166136261u;
+    r->ja_head[0]=r->ja_head[1]=0;
+}
+static void ja_pair(primary_rx_t *r,unsigned b)
+{
+    unsigned p=r->ja_pos,rule=ja_rule[p];
+    r->ja_hash=(r->ja_hash^b)*16777619u;
+    if((b&((rule>>2)&3))!=(rule>>4))r->ja_bad=1;
+    if(p<32)r->ja_head[p>>4]|=b<<((p&15)*2);
+    unsigned crc=r->ja_crc;
+    if(rule&1)crc=(crc>>1)^(((crc^b)&1)?0x8408:0);
+    if(rule&2)crc=(crc>>1)^(((crc^(b>>1))&1)?0x8408:0);
+    r->ja_crc=crc;
+    if(++r->ja_pos==630)ja_finish(r);
+}
+#endif
 static unsigned slicer(int i,int q){
     unsigned best=0;int score=-2147483647;
     for(unsigned n=0;n<12;n++){
@@ -63,11 +102,25 @@ __attribute__((noinline)) static void symbol(primary_rx_t *r,int re,int im){
     }else{
         int i=re*r->gain_i+im*r->gain_q,q=im*r->gain_i-re*r->gain_q;
         unsigned k=(i>=0?2:0) ^ (q>=0?(i>=0?0:1):(i>=0?1:0));
+#ifdef GBA_NEGOTIATE
+        unsigned diff=(k-r->last_k)&3;r->last_k=k;
+        if(r->mode==2)k=diff;
+#endif
+#ifdef GBA_NEGOTIATE
+        unsigned pair=0;
+#endif
         for(unsigned j=0;j<2;j++){
             unsigned b=(k>>j)&1,bit=(b^(r->scrambler>>22)^(r->scrambler>>4))&1;
             r->scrambler=((r->scrambler<<1)|b)&0x7fffff;
+#ifdef GBA_NEGOTIATE
+            if(r->mode==2)pair|=bit<<j;
+            else
+#endif
             if(symbol>=32){if(r->lock&&bit)r->trn_good++;else r->trn_bad++;r->trn_crc=(r->trn_crc^bit)*16777619u;}
         }
+#ifdef GBA_NEGOTIATE
+        if(r->mode==2)ja_pair(r,pair);
+#endif
     }
 }
 /* Two complex sums packed into one signed-byte MAC. The generated
@@ -101,6 +154,11 @@ void primary_rx_push(primary_rx_t *r,int sample)
     if(r->pos==0)r->pos=33;
     --r->pos;r->pcm[r->pos]=r->pcm[r->pos+33]=(int8_t)sample;
     unsigned n=r->t++*25;
+#ifdef GBA_NEGOTIATE
+    if(r->ja_q&&r->mode==1&&r->symbol==2048){
+        r->mode=2;r->symbol=0;r->next_q=r->ja_q;
+    }
+#endif
     if(n<r->next_q)return;
     unsigned frac=n-r->next_q;r->next_q+=64;
     uint32_t a=filter(r->pcm+r->pos,primary_fir[frac]);

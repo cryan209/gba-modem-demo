@@ -46,6 +46,7 @@ typedef struct {
     uint32_t dil_good,dil_bad,dil_exact,dil_ambiguous,dil_range_crc,dil_received;
     uint32_t p4_mask,p4_failed,ri_good,bar_good,trn2_good,trn2_bad,mp_frames,mpa_frames,drn,rate_mask,trn2_crc,mp_crc,mpa_crc;
     uint32_t ed_good,ed_bad,data_mask,data_failed,b1_good,b1_bad,data_symbols,data_bits,data_frames,data_bytes,data_bad,data_hash,data_stuffed,data_bit_hash;
+    uint32_t ja_frames,ja_bad,ja_hash;
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -132,10 +133,13 @@ static unsigned lane_stage(const call_lane_t *lane){
 static void signal_update(void)
 {
     unsigned now[2]={lane_stage(&tones.caller),lane_stage(&tones.answer)};
-    DEBUG.tx_left_stage=now[0];DEBUG.tx_right_stage=now[1];
     if(tones.stage==DONE)now[0]=now[1]=STAGES;
     for(unsigned lane=0;lane<2;lane++){
-        if(now[lane]!=name_stage[lane]){name_stage[lane]=now[lane];name_pos[lane]=name_row[lane]=0;}
+        if(now[lane]!=name_stage[lane]){
+            name_stage[lane]=now[lane];name_pos[lane]=name_row[lane]=0;
+            if(lane)DEBUG.tx_right_stage=now[lane]==STAGES?DONE:now[lane];
+            else DEBUG.tx_left_stage=now[lane]==STAGES?DONE:now[lane];
+        }
         if(name_pos[lane]<18){
             const char *name=now[lane]==STAGES?"ON HOOK":now[lane]==DONE?"SILENCE":
                 now[lane]==UP_DATA?"31K TX FIXTURE":stage_name[now[lane]];
@@ -226,6 +230,7 @@ static void receiver_panel_update(void)
     DEBUG.primary_mask=tones.primary_mask; DEBUG.primary_failed=tones.primary_failed;
     DEBUG.pp_good=tones.pp_good; DEBUG.pp_bad=tones.pp_bad; DEBUG.trn_good=tones.trn_good; DEBUG.trn_bad=tones.trn_bad;
     DEBUG.pp_crc=tones.pp_crc;DEBUG.trn_crc=tones.trn_crc;
+    DEBUG.ja_frames=tones.ja_frames;DEBUG.ja_bad=tones.ja_bad;DEBUG.ja_hash=tones.ja_hash;PAL[151]=tones.ja_frames==3?LIT_L:DIM;
     PAL[137]=(tones.primary_mask&1)?LIT_L:DIM;PAL[138]=(tones.primary_mask&2)?LIT_L:DIM;
     DEBUG.down_mask=tones.down_mask;DEBUG.down_failed=tones.down_failed;
     if(tones.down_mask||tones.down_failed){
@@ -257,7 +262,7 @@ static void receiver_panel_update(void)
     PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||DEBUG.p4_failed||DEBUG.data_failed)?RGB(31,3,3):PAL[0];
 #endif
 }
-static void panel_update(void)
+static void panel_levels(void)
 {
     unsigned l=lane_group(&tones.caller),r=lane_group(&tones.answer);
     for(unsigned i=0;i<7;i++){
@@ -268,6 +273,11 @@ static void panel_update(void)
         PAL[LMETER+i]=i<shown_left?LIT_L:DIM;
         PAL[RMETER+i]=i<shown_right?LIT_R:DIM;
     }
+    DEBUG.tx_left_stage=lane_stage(&tones.caller);DEBUG.tx_right_stage=lane_stage(&tones.answer);
+    DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;
+}
+static void panel_cpu(void)
+{
     for(unsigned i=0;i<20;i++)
         PAL[CMETER+i]=i<shown_cpu?(i<15?LIT_L:LIT_R):DIM;
     unsigned val=shown_pct,tens=0,hundreds=10;
@@ -281,8 +291,7 @@ static void panel_update(void)
     unsigned miss=DEBUG.deadline_misses;
     PAL[4]=miss?PAL[0]:LIT_L;
     PAL[6]=miss?RGB(31,4,4):PAL[0];
-    DEBUG.tx_left_stage=lane_stage(&tones.caller);DEBUG.tx_right_stage=lane_stage(&tones.answer);
-    DEBUG.ui_updates++;DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;DEBUG.cpu_percent=shown_pct;
+    DEBUG.ui_updates++;DEBUG.cpu_percent=shown_pct;
 }
 __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
 {
@@ -318,7 +327,7 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     rect(226,61,4,6,139);rect(234,61,4,6,140);
     rect(226,69,4,6,141);rect(234,69,4,6,142);
     for(unsigned n=0;n<6;n++)rect(194+8*n,77,4,6,143+n);
-    rect(226,85,4,6,149);rect(234,85,4,6,150);
+    rect(226,85,4,6,149);rect(234,85,4,6,150);rect(114,69,4,6,151);
     text(8,145,"A RESTART B STOP L/R MUTE",2,1);
     text(184,145,"TIMEOUT",124,1);
 #else
@@ -404,7 +413,7 @@ static void reset(void)
     DEBUG.ui_updates=0;DEBUG.left_level=0;DEBUG.right_level=0;DEBUG.cpu_percent=0;
 #ifdef GBA_DUPLEX
     meter_left=meter_right=meter_blocks=meter_cycles=0;
-    shown_left=shown_right=shown_cpu=shown_pct=0;panel_pending=receiver_pending=1;
+    shown_left=shown_right=shown_cpu=shown_pct=0;panel_pending=2;receiver_pending=1;
     name_stage[0]=name_stage[1]=STAGES+1;name_pos[0]=name_pos[1]=name_row[0]=name_row[1]=0;
 
 #endif
@@ -499,16 +508,16 @@ void gba_main(void)
             if(shown_cpu>20)shown_cpu=20;
             if(shown_pct>100)shown_pct=100;
             meter_left=meter_right=meter_blocks=meter_cycles=0;
-            panel_pending=receiver_pending=1;
+            panel_pending=2;receiver_pending=1;
         }
         #ifdef GBA_NEGOTIATE
-        if(panel_pending&&(uint16_t)(TM2D-began)<6750){panel_update();panel_pending=0;}
+        if(panel_pending&&(uint16_t)(TM2D-began)<6400){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
 #else
-        if(panel_pending&&(uint16_t)(TM2D-began)<6144){panel_update();panel_pending=0;}
+        if(panel_pending&&(uint16_t)(TM2D-began)<6144){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
 #endif
         else if(receiver_pending&&(uint16_t)(TM2D-began)<5500){
             receiver_panel_update();receiver_pending=0;
-        }else if((uint16_t)(TM2D-began)<7350)signal_update();
+        }else if((uint16_t)(TM2D-began)<7000)signal_update();
 #endif
         uint32_t elapsed=(uint16_t)(TM2D-began);
 #ifdef GBA_DUPLEX

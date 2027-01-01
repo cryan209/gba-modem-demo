@@ -13,6 +13,10 @@ SECTIONS {
   .bss (NOLOAD) : {
     __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); __bss_end = .;
   } > IWRAM
+  .ewram_init : AT(LOADADDR(.iwram) + SIZEOF(.iwram)) {
+    __ewram_init_start = .; *(.ewram_init) . = ALIGN(4); __ewram_init_end = .;
+  } > EWRAM
+  __ewram_init_load = LOADADDR(.ewram_init);
   .ewram (NOLOAD) : { *(.ewram) } > EWRAM
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }
   ASSERT(__bss_end <= 0x03007000, "IWRAM leaves less than 4 KiB stack")

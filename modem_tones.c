@@ -212,6 +212,22 @@ static unsigned mapper_group(modem_tones_t *s)
 }
 static void map_frame(modem_tones_t *s)
 {
+#ifdef GBA_NEGOTIATE
+    if(s->stage==B1D||(s->stage==DATA&&s->flag_pos+42<=DATA_PAYLOAD_BITS)){
+        static const uint8_t b1[7]={63,63,63,63,63,63,63};
+        const uint8_t *p=s->stage==B1D?b1:data_payload+s->msg_pos;
+        unsigned reg=s->scrambler,sign=s->sign;
+        unsigned diff=p[0]^baud_reverse6[((reg>>17)^(reg>>12))&63];
+        reg=((reg<<6)|baud_reverse6[diff])&0x7fffff;
+        for(unsigned i=0;i<6;i++){
+            unsigned q=p[i+1]^baud_reverse6[((reg>>17)^(reg>>12))&63];
+            reg=((reg<<6)|baud_reverse6[q])&0x7fffff;
+            sign^=(diff>>i)&1;s->dframe[i]=(uint8_t)((sign?128:0)|(39+q));
+        }
+        s->scrambler=reg;s->sign=sign;if(s->stage==DATA){s->msg_pos+=7;s->flag_pos+=42;}s->dframe_pos=0;
+        return;
+    }
+#endif
     unsigned diff=gpc6(s,mapper_group(s));
     unsigned data=s->stage==B1D||s->stage==DATA;
     unsigned labels=data?0:gpc6(s,mapper_group(s));

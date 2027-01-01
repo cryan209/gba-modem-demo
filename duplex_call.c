@@ -87,6 +87,7 @@ void duplex_reset(duplex_call_t *s)
     s->sync_index=s->sync_mask=s->sync_failed=0;
     s->primary_mask=s->primary_failed=s->pp_good=s->pp_bad=s->trn_good=s->trn_bad=0;
     s->pp_crc=s->trn_crc=0;
+    s->ja_frames=s->ja_bad=s->ja_hash=0;
     s->down_index=s->down_mask=s->down_failed=0;
     dil_rx_init(&s->dil);
     s->p4_index=s->p4_active=0;
@@ -242,6 +243,32 @@ static void receive_primary(duplex_call_t *s,int8_t left)
     }
 }
 
+/* Three complete Ja repeats occur before Sd begins, so the primary
+ * receiver's union can be released without simultaneous FIR/sync state. */
+#if defined(__arm__) && !defined(__APPLE__) && defined(__clang__)
+__attribute__((minsize))
+#endif
+__attribute__((noinline))
+static void receive_ja(duplex_call_t *s,int8_t left)
+{
+    unsigned t=s->t-1,start=s->caller.e[14].start;
+    if(t<start)return;
+    if(t==start)primary_rx_ja(&s->primary);
+    if(t>=s->answer.e[7].start){s->ja_bad=1;}
+    else{
+        primary_rx_push(&s->primary,(s->mute&1)?0:left);
+        if(s->primary.trn_bad||s->primary.ja_bad)s->ja_bad=1;
+        if(s->primary.ja_frames==3){
+            s->ja_hash=s->primary.ja_first_hash;
+            /* Digital side currently implements this measurement
+             * descriptor only; reject a different valid request. */
+            if(s->ja_hash==0x52c3be50u)s->ja_frames=3;
+            else s->ja_bad=1;
+        }
+    }
+    if(s->ja_bad){s->primary_failed=3;s->end=s->t;s->stage=DONE;}
+}
+
 /* Recover the delayed DS0 polarity from the actual speaker samples.
  * TRN1d learns the GPC state from waveform; Jd is checked for sync,
  * CRC and repeat consistency rather than compared against TX bits.
@@ -279,9 +306,6 @@ static void receive_down(duplex_call_t *s,int8_t right)
  * boundaries remain locally timed; the receive pipeline spans them. */
 #if defined(__clang__) && defined(__arm__) && !defined(__APPLE__)
 __attribute__((minsize))
-#endif
-#if defined(__arm__) && !defined(__APPLE__)
-__attribute__((section(".romtext")))
 #endif
 __attribute__((noinline))
 static void receive_p4(duplex_call_t *s,int8_t right)
@@ -379,7 +403,10 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
             /* Later receive states cannot revisit earlier stages in this
              * call. Skip completed receivers instead of testing every
              * previous phase on every audio sample. */
-            if(s->down_mask==15){
+            if(s->data_active&&s->data_mask==1&&s->data.mode&&s->t<=s->answer.e[20].end){
+                data_rx_push(&s->data,(s->mute&2)?0:s->answer.m.line_value);
+                if(s->data.failed){s->data_failed=s->data.failed;s->end=s->t;s->stage=DONE;}
+            }else if(s->down_mask==15){
                 if((!s->p4_active||s->p4.mask!=63)&&s->p4_index<7&&s->t>s->answer.e[13].start)
                     receive_p4(s,*right);
                 if(!s->p4.failed&&s->p4_active&&(s->p4.mask&31)==31&&s->data_mask!=3&&s->t>s->answer.e[19].start)receive_data(s);
@@ -398,8 +425,9 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
             }else{
                 if(s->info_mask!=15)receive_info(s,*left,*right);
                 if(!s->info_failed&&s->probe_index<4&&s->t>s->caller.e[7].start)receive_probe(s,*left,*right);
-                if(s->info_mask==15&&s->probe_index==4&&s->sync_index<2&&s->t>(s->sync_index?s->answer.e[7].start:s->caller.e[10].start))receive_sync(s,*left,*right);
+                if(s->info_mask==15&&s->probe_index==4&&s->sync_index<2&&(s->sync_index==0||s->ja_frames==3)&&s->t>(s->sync_index?s->answer.e[7].start:s->caller.e[10].start))receive_sync(s,*left,*right);
                 if(!s->sync_failed&&s->sync_index==1&&s->primary_mask!=3&&s->t>s->caller.e[12].start)receive_primary(s,*left);
+                if(!s->primary_failed&&s->sync_index==1&&s->primary_mask==3&&s->ja_frames!=3&&s->t>s->caller.e[14].start)receive_ja(s,*left);
             }
         }
 #else

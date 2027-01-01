@@ -1117,3 +1117,51 @@ line interface. It uses the known nominal two-level training and
 timing. Arbitrary CP constellation selection, adaptive acquisition,
 upstream Ja/CP and data reception and complete LAPM/PPP state machines
 remain future work. Real hardware has not been timed.
+
+## Upstream Ja and performance pass (v0.23.0)
+
+Ja is now actually received from the upstream audio. The primary
+receiver retains its learned gain and continuous NCO from PP/TRN,
+processes the last 16 delayed TRN symbols, and retimes the next decision
+to the nominal Ja boundary. Differential QPSK slicing and the existing
+GPa descrambler produce two bits per symbol. A generated Table 12
+framing/CRC mask verifies sync, start, reserved and fill positions and
+the CRC-16 over the independently decoded descriptor. It parses the
+segment count and sign/training pattern lengths. Three complete
+CRC-valid 1,260-bit repeats must agree before the digital side proceeds
+to Sd. The third finishes before Sd, so the receiver state can be reused.
+The digital side still supports the fixed local measurement descriptor
+only, and rejects a valid but different descriptor rather than silently
+transmitting mismatched DIL.
+
+- ARM recovered 3,780 Ja bits in three CRC-valid frames; received
+  pair hash `52c3be50`. Muting actual upstream Ja audio prevents Sd/DIL.
+- Independent floating-point source with twelve changed valid training
+  descriptors and varied gain/carrier phase: 36 valid repeats and
+  36 CRC-error, inconsistent-repeat and mute controls rejected.
+  The final delayed TRN stream yields 4,032 actual one bits in the
+  independent test; the existing TRN-only UI snapshot remains 4,000
+  before those delayed symbols are received.
+
+We also optimized the data path: exact amplitude lookup (exhaustively
+equivalent to the scalar slicer for all 65,536 residual magnitudes),
+local-register grouped TX/RX GPC, direct active DATA receive dispatch,
+and separate level/CPU display refreshes. At boot the linker copies
+read-only FIR, amplitude and HDLC lookup tables and payload groups to
+EWRAM, leaving IWRAM available for hot code. This allowed the Phase 4
+receive/controller loops to return to fast IWRAM. The 4 KiB stack
+reservation remains, with 220 bytes of IWRAM spare.
+
+| Real ROM, mGBA | v0.22.0 | v0.23.0 (including added Ja RX) |
+|---|---:|---:|
+| Worst audio block | 7,959 (97.16%) | 7,707 (94.08%) |
+| Average CPU | 49.40% | 48.73% |
+| Concurrent DATA stage mean | 6,988.6 | 6,485.5 cycles/block |
+| CP stage mean | 7,041.3 | 5,943.8 cycles/block |
+| Audio deadline misses | 0 | 0 |
+
+All downstream decoded counts and payload bytes, speaker/source CRCs
+(`452c4ae7`, `aa992036`), all earlier receive gates and nine ROM variant
+regressions remain unchanged. The EWRAM cache changes boot time but
+not generated waveforms. Physical hardware timing, arbitrary DIL
+descriptor application, upstream CPt/CP/CP' and data RX remain.

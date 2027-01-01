@@ -76,7 +76,7 @@ ROM static void mp_finish(phase4_rx_t *r,unsigned mode)
 }
 /* Twelve bits per mapping frame, first six differential signs, then six
  * magnitudes. Keep the hash over decoded 12-bit words. */
-ROM static void mp_word(phase4_rx_t *r,unsigned mode,unsigned b)
+static void mp_word(phase4_rx_t *r,unsigned mode,unsigned b)
 {
     unsigned n=r->frame_pos;
     if(mode==P4_MP)r->mp_crc=(r->mp_crc^b)*16777619u;

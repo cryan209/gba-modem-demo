@@ -1,7 +1,7 @@
 #include "data_rx.h"
 #if defined(__arm__) && !defined(__APPLE__)
 #define COLD __attribute__((section(".romtext"),noinline))
-#define ROM_DATA __attribute__((section(".romsymbols")))
+#define ROM_DATA __attribute__((section(".ewram_init")))
 #else
 #define COLD
 #define ROM_DATA
@@ -25,30 +25,19 @@ COLD void data_rx_enter(data_rx_t *r)
 {
     r->mode=1;r->clock=8192;
 }
-static unsigned descramble(data_rx_t *r,unsigned b)
-{
-    unsigned old=r->scrambler;
-    r->scrambler=((old<<6)|rev[b])&0x7fffff;
-    return b^rev[((old>>17)^(old>>12))&63];
-}
 /* Invert the known 1/8 one-symbol echo using only the previously
  * recovered level. A signed 16-bit line is distinct from speaker PCM. */
+#include "data_slice_tables.h"
 static int slice(data_rx_t *r,int sample)
 {
     int x=sample-(r->previous>>3);
-    unsigned a=(x<0?-x:x)+132;
-    unsigned c=a>=4096?5:a>=2048?4:a>=1024?3:a>=512?2:1;
-    int m=((int)(a>>c)-132+4)>>3;
-    if(m<0||m>15)return -1;
-    unsigned u=(c<<4)|(unsigned)m;
-    if(u<25||u>88)return -1;
-    int v=((m*8+132)<<c)-132;
-    if(x<0)v=-v;
-    int error=x-v;
-    if(error< -7||error>7)return -1;
+    unsigned mag=x<0?-x:x;
+    if(mag>=sizeof slice_lut/sizeof *slice_lut)return -1;
+    unsigned q=slice_lut[mag];if(!q)return -1;
+    int v=(int)(q>>6);if(x<0)v=-v;
     r->previous=v;
     r->dbits|=((x>=0)^r->sign)<<r->slot;r->sign=x>=0;
-    return 88-u;
+    return q&63;
 }
 static const uint16_t crc4[16]={0,0x1081,0x2102,0x3183,0x4204,0x5285,0x6306,0x7387,0x8408,0x9489,0xa50a,0xb58b,0xc60c,0xd68d,0xe70e,0xf78f};
 static void octet(data_rx_t *r,unsigned b)
@@ -111,9 +100,6 @@ static void drain(data_rx_t *r)
 }
 COLD void data_rx_flush(data_rx_t *r){while(r->pending_pos<7)drain(r);}
 void data_rx_tick(data_rx_t *r){drain(r);if(r->pending_pos==6)drain(r);}
-#if defined(__arm__) && !defined(__APPLE__) && defined(__clang__)
-__attribute__((minsize))
-#endif
 void data_rx_push(data_rx_t *r,int sample)
 {
     if(r->failed)return;
@@ -122,21 +108,23 @@ void data_rx_push(data_rx_t *r,int sample)
         if(r->mode){drain(r);if(r->slot==5)drain(r);}
         int u=slice(r,sample);
         if(u<0){r->failed=r->mode?2:1;return;}
-        r->labels[r->slot]=(uint8_t)u;
+        r->labels[r->slot+1]=(uint8_t)u;
         if(r->mode)r->data_symbols++;else r->symbols++;
         if(++r->slot==6){
-            unsigned b=descramble(r,r->dbits);
+            r->labels[0]=(uint8_t)r->dbits;
+            unsigned reg=r->scrambler;
+            for(unsigned k=0;k<7;k++){
+                unsigned b=r->labels[k];
+                r->pending[k]=b^rev[((reg>>17)^(reg>>12))&63];
+                reg=((reg<<6)|rev[b])&0x7fffff;
+            }
+            r->scrambler=reg;
             if(!r->mode){
-                if(b==63)r->b1_good+=6;else r->b1_bad+=6;
-                for(unsigned k=0;k<6;k++){
-                    if(descramble(r,r->labels[k])==63)r->b1_good+=6;else r->b1_bad+=6;
+                for(unsigned k=0;k<7;k++){
+                    if(r->pending[k]==63)r->b1_good+=6;else r->b1_bad+=6;
                 }
                 if(r->b1_bad)r->failed=1;
-            }else{
-                r->pending[0]=b;
-                for(unsigned k=0;k<6;k++)r->pending[k+1]=descramble(r,r->labels[k]);
-                r->pending_pos=0;
-            }
+            }else r->pending_pos=0;
             r->slot=r->dbits=0;
         }
     }

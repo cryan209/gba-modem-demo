@@ -3,7 +3,7 @@
 #include <stdint.h>
 typedef struct {
     unsigned clock,slot,sign,dbits;
-    uint8_t labels[6],pending[7];
+    uint8_t labels[7],pending[7];
     unsigned pending_pos,mode,failed,b1_good,b1_bad,symbols,data_symbols;
     int previous;
     uint32_t scrambler,bit_hash,byte_hash,working_hash;

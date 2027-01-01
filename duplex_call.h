@@ -39,6 +39,7 @@ typedef struct {
     unsigned primary_mask,primary_failed;
     unsigned pp_good,pp_bad,trn_good,trn_bad;
     uint32_t pp_crc,trn_crc;
+    unsigned ja_frames,ja_bad;uint32_t ja_hash;
     unsigned down_index,down_mask,down_failed;
     dil_rx_t dil;
     unsigned p4_index,p4_active;
