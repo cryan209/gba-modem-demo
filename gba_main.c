@@ -23,6 +23,7 @@
 #define TM2D REG16(0x04000108)
 #define TM2C REG16(0x0400010a)
 #define KEYINPUT REG16(0x04000130)
+#define IE REG16(0x04000200)
 #define IF REG16(0x04000202)
 #define IME REG16(0x04000208)
 #define TIMER1_BIT 0x10
@@ -43,7 +44,7 @@
 /* Two 64-sample banks per channel, in four 16-byte DMA quanta.
  * Source advances in hardware; re-arm only at the end of a bank. */
 #ifdef GBA_AUDIO_DMA
-typedef struct {uint32_t magic,bursts,cycles,peak,rearms;} dma_debug_t;
+typedef struct {uint32_t magic,bursts,cycles,peak,rearms,halt_calls,halt_cycles,halt_mode;} dma_debug_t;
 #define DMADEBUG (*(volatile dma_debug_t *)0x02000400)
 static volatile uint32_t dma_audio[2][2][16] __attribute__((aligned(4),section(".ewram")));
 static __attribute__((section(".romtext"),noinline)) void dma_arm(unsigned bank) {
@@ -52,6 +53,27 @@ static __attribute__((section(".romtext"),noinline)) void dma_arm(unsigned bank)
     DMA2C=0;DMA2S=(uint32_t)(uintptr_t)dma_audio[bank][1];DMA2D=0x040000a4;DMA2C=FIFO_DMA_CONTROL;
 #endif
 }
+#ifdef GBA_DMA_HALT
+/* BIOS Halt stops the ARM core, not the timers or DMA controller. IME and
+ * CPSR.I remain masked: IE & IF wakes Halt without dispatching an IRQ.
+ * Wake on the last (lowest priority) DMA lane; still verify both flags. */
+#ifdef GBA_DUPLEX
+#define DMA_WAKE_BIT DMA2_BIT
+#else
+#define DMA_WAKE_BIT DMA1_BIT
+#endif
+static __attribute__((section(".romtext"),noinline)) void dma_wait(unsigned active) {
+    unsigned calls=0,cycles=0;
+    while((IF&FIFO_DMA_BITS)!=FIFO_DMA_BITS) {
+        if(!(IF&DMA_WAKE_BIT)) {
+            uint16_t before=TM2D;
+            __asm__ volatile("swi 0x020000" ::: "r0","r1","r2","r3","cc","memory");
+            cycles+=(uint16_t)(TM2D-before);calls++;
+        }
+    }
+    if(active){DMADEBUG.halt_calls+=calls;DMADEBUG.halt_cycles+=cycles;}
+}
+#endif
 static __attribute__((section(".romtext"),noinline)) unsigned dma_start(void) {
     unsigned dma_bank=0;
     /* Prime two known silent bursts before arming the first live buffer.
@@ -64,6 +86,9 @@ static __attribute__((section(".romtext"),noinline)) unsigned dma_start(void) {
         IF=FIFO_DMA_BITS;
     }
     dma_bank^=1;dma_arm(dma_bank);
+#ifdef GBA_DMA_HALT
+    IE=DMA_WAKE_BIT;
+#endif
     return dma_bank;
 }
 #endif
@@ -499,6 +524,11 @@ static void reset(void)
     demo_reset(&tones);
 #ifdef GBA_AUDIO_DMA
     DMADEBUG.magic=0x444d4131;DMADEBUG.bursts=DMADEBUG.cycles=DMADEBUG.peak=DMADEBUG.rearms=0;
+#ifdef GBA_DMA_HALT
+    DMADEBUG.halt_calls=DMADEBUG.halt_cycles=0;DMADEBUG.halt_mode=1;
+#else
+    DMADEBUG.halt_mode=0;
+#endif
 #endif
     DEBUG.produced=0; DEBUG.crc=UINT32_C(2166136261);
     DEBUG.peak=0; DEBUG.deadline_misses=0; DEBUG.repeats++;
@@ -917,7 +947,11 @@ void gba_main(void)
         /* If the transfer occurred before all four words were produced,
          * record the missed hardware deadline. Both channels share timer 0. */
         if(IF&FIFO_DMA_BITS) DEBUG.deadline_misses++;
+#ifdef GBA_DMA_HALT
+        dma_wait(active_blocks);
+#else
         while((IF&FIFO_DMA_BITS)!=FIFO_DMA_BITS) {}
+#endif
         batch_began=TM2D;IF=FIFO_DMA_BITS;
         dma_slot+=4;
         if(dma_slot==16){dma_slot=0;dma_bank^=1;dma_arm(dma_bank);if(active_blocks)DMADEBUG.rearms++;}

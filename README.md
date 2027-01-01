@@ -1228,8 +1228,8 @@ with the CPU changing the source bank only 128 times per second. The
 16-sample generation deadline is 32,768 cycles (1.953125 ms) rather than
 four individually spaced 8,192-cycle deadlines. Telemetry and keypad
 edges are batched, while the receiver mute controls retain four-sample
-resolution. The CPU still polls DMA completion; this is not a deep-sleep
-or power-consumption benchmark.
+resolution. The initial v0.25.0 implementation still polled DMA completion. The
+v0.25.1 idle change below replaces that busy wait.
 
 On the same default negotiated call under mGBA:
 
@@ -1259,3 +1259,34 @@ make test test-ui DUPLEX=1 NEGOTIATE=1 CC_ARM=/opt/homebrew/opt/llvm/bin/clang
 ```
 
 Physical GBA DMA timing and power usage have not been measured.
+
+## Wait for DMA using BIOS Halt (v0.25.1)
+
+The audio and modem clocks continue running while the CPU is idle.
+The default DMA path uses BIOS Halt (SWI 2) until the final FIFO DMA
+request completes. The interrupt enable register selects DMA2 for
+stereo or DMA1 for mono; IRQ dispatch stays masked, and the loop still
+checks both completion flags before reusing a bank. This follows the
+[GBA Halt wake semantics](https://rust-console.github.io/gbatek-gbaonly/)
+and the [libgba BIOS call interface](https://github.com/devkitPro/libgba/blob/master/include/gba_systemcalls.h).
+
+The same default negotiated call measured in mGBA:
+
+| Metric | DMA busy wait | DMA Halt |
+| --- | ---: | ---: |
+| Actual 16-sample batch average | 55.19% | 55.34% |
+| Worst batch cycles (32,768 available) | 31,407 | 31,448 |
+| BIOS Halt calls | 0 | 9,034 |
+| Time within Halt calls (includes entry/exit) | 0% | 43.31% |
+| Missed audio deadlines | 0 | 0 |
+
+The emulator independently observed the ARM in a halted state at
+469 of 1,054 active video-frame boundaries. The two DMA speaker
+captures matched **1,156,676 stereo sample values exactly**, including
+identical alignment. The CPU workload is not significantly reduced;
+the benefit is taking genuine idle time instead of spinning. This is
+not a measured battery-life or power claim on physical hardware.
+
+Use `DMA_HALT=0` for the DMA polling fallback, or `AUDIO_DMA=0`
+for the original direct FIFO path. `make test-dma` compares all three
+builds and checks actual speaker samples.

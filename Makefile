@@ -6,6 +6,7 @@ PROFILE ?= $(if $(filter 1,$(DUPLEX)),4,0)
 BIS ?= 0
 NEGOTIATE ?= 0
 AUDIO_DMA ?= 1
+DMA_HALT ?= 1
 ifeq ($(NEGOTIATE),1)
 ifneq ($(DUPLEX),1)
 $(error NEGOTIATE=1 requires DUPLEX=1)
@@ -28,13 +29,13 @@ INFO_SRC = $(if $(filter 1,$(NEGOTIATE)),info_rx.c probe_rx.c sync_rx.c primary_
 DUPLEX_OBJ = $(if $(filter 1,$(DUPLEX)),$(BUILD)/duplex_call.o $(BUILD)/v21_rx.o $(INFO_OBJ),)
 DUPLEX_SRC = $(if $(filter 1,$(DUPLEX)),duplex_call.c v21_rx.c $(INFO_SRC),)
 FIXTURES = courier_dil_gain.h dil_profiles.h dil_profiles.inc protocol_fixture.h $(wildcard protocol_fixture_*.h) data_payload.h
-CFLAGS_ARM = $(DEMO_FLAGS) $(if $(filter 1,$(AUDIO_DMA)),-DGBA_AUDIO_DMA,) --target=arm-none-eabi -mcpu=arm7tdmi -marm -O2 -ffreestanding -fno-builtin -fno-stack-protector -Wall -Wextra $(if $(filter 1,$(NEGOTIATE)),-ffunction-sections -fdata-sections,)
+CFLAGS_ARM = $(DEMO_FLAGS) $(if $(filter 1,$(AUDIO_DMA)),-DGBA_AUDIO_DMA $(if $(filter 1,$(DMA_HALT)),-DGBA_DMA_HALT,),) --target=arm-none-eabi -mcpu=arm7tdmi -marm -O2 -ffreestanding -fno-builtin -fno-stack-protector -Wall -Wextra $(if $(filter 1,$(NEGOTIATE)),-ffunction-sections -fdata-sections,)
 .PHONY: all clean
 all: $(BUILD)/baud-modem.gba
 $(BUILD):
 	mkdir -p $(BUILD)
 # Switching audio output in the same build directory must rebuild its users.
-$(BUILD)/audio-dma-$(AUDIO_DMA): | $(BUILD)
+$(BUILD)/audio-dma-$(AUDIO_DMA)-$(DMA_HALT): | $(BUILD)
 	rm -f $(BUILD)/audio-dma-*
 	touch $@
 $(BUILD)/boot.o: boot.s | $(BUILD)
@@ -71,7 +72,7 @@ $(BUILD)/primary_rx.o: primary_rx.c primary_rx.h primary_rx_tables.h ja_rules.h 
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/sync_rx.o: sync_rx.c sync_rx.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
-$(BUILD)/probe_rx.o: probe_rx.c probe_rx.h $(BUILD)/audio-dma-$(AUDIO_DMA) | $(BUILD)
+$(BUILD)/probe_rx.o: probe_rx.c probe_rx.h $(BUILD)/audio-dma-$(AUDIO_DMA)-$(DMA_HALT) | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/info_rx.o: info_rx.c info_rx.h sine256.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
@@ -79,7 +80,7 @@ $(BUILD)/v21_rx.o: v21_rx.c v21_rx.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 aux_font_rows.h: gen_aux_font.py font5x7.h
 	python3 gen_aux_font.py
-$(BUILD)/gba_main.o: gba_main.c aux_font_rows.h tx_frame_log.h modem_tones.h demo.h duplex_call.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h font5x7.h $(FIXTURES) $(BUILD)/audio-dma-$(AUDIO_DMA) | $(BUILD)
+$(BUILD)/gba_main.o: gba_main.c aux_font_rows.h tx_frame_log.h modem_tones.h demo.h duplex_call.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h font5x7.h $(FIXTURES) $(BUILD)/audio-dma-$(AUDIO_DMA)-$(DMA_HALT) | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/baud-modem.elf: $(BUILD)/boot.o $(BUILD)/modem_tones.o $(BUILD)/gba_main.o $(DUPLEX_OBJ) gba.ld
 	$(LD_ARM) $(if $(filter 1,$(NEGOTIATE)),--gc-sections,) -T gba.ld -Map $(BUILD)/baud-modem.map $(filter %.o,$^) -o $@
@@ -140,10 +141,13 @@ test: $(BUILD)/baud-modem.gba $(BUILD)/test_mgba $(if $(filter 1,$(DUPLEX)),test
 .PHONY: test-dma
 test-dma:
 	$(MAKE) DUPLEX=1 NEGOTIATE=1 AUDIO_DMA=0 BUILD=build/dma-poll all build/dma-poll/test_mgba
-	$(MAKE) DUPLEX=1 NEGOTIATE=1 AUDIO_DMA=1 BUILD=build/dma all build/dma/test_mgba
+	$(MAKE) DUPLEX=1 NEGOTIATE=1 AUDIO_DMA=1 DMA_HALT=0 BUILD=build/dma all build/dma/test_mgba
+	$(MAKE) DUPLEX=1 NEGOTIATE=1 AUDIO_DMA=1 DMA_HALT=1 BUILD=build/dma-halt all build/dma-halt/test_mgba
 	BAUD_CYCLE_PROFILE=1 build/dma-poll/test_mgba build/dma-poll/baud-modem.gba build/dma-poll/actual-speaker.wav
 	BAUD_CYCLE_PROFILE=1 build/dma/test_mgba build/dma/baud-modem.gba build/dma/actual-speaker.wav
+	BAUD_CYCLE_PROFILE=1 build/dma-halt/test_mgba build/dma-halt/baud-modem.gba build/dma-halt/actual-speaker.wav
 	python3 verify_dma_audio.py build/dma-poll/actual-speaker.wav build/dma/actual-speaker.wav
+	python3 verify_dma_audio.py build/dma/actual-speaker.wav build/dma-halt/actual-speaker.wav
 
 .PHONY: profiles
 profiles:

@@ -7,6 +7,7 @@
 #include <mgba/flags.h>
 #include <mgba/core/core.h>
 #include <mgba/core/blip_buf.h>
+#include <mgba/internal/arm/arm.h>
 #include "demo.h"
 #include "protocol_fixture.h"
 #ifdef GBA_NEGOTIATE
@@ -112,6 +113,7 @@ int main(int argc,char **argv) {
     uint32_t prev_cycles=0,prev_blocks=0,profile_max=0;
     uint64_t stage_cycles[STAGES]={0};
     uint32_t stage_blocks[STAGES]={0},stage_max[STAGES]={0};
+    unsigned halted_frames=0,active_frames=0;
     for(unsigned frame=0;frame<2400;frame++) {
         core->runFrame(core);
         short l[4096],r[4096];
@@ -129,6 +131,10 @@ int main(int argc,char **argv) {
             nb++;
         }
         uint32_t current=read32(core,3);
+        if(read32(core,0)==0x42415544 && current!=DONE){
+            active_frames++;
+            if(((struct ARMCore*)core->cpu)->halted)halted_frames++;
+        }
         if(profile&&current<STAGES&&read32(core,0)==0x42415544){
             unsigned c=read32(core,13),b=read32(core,14),m=read32(core,15);
             stage_cycles[current]+=c-prev_cycles;stage_blocks[current]+=b-prev_blocks;
@@ -256,6 +262,13 @@ int main(int argc,char **argv) {
         printf("DMA 16-sample budget: %u bursts, %.2f%% average, %u/32768 worst (%.2f%%), %u bank rearms\n",
                bursts,bursts?100.0*work/bursts/32768:0.0,peak_dma,100.0*peak_dma/32768,rearms);
         oracle_ok &= bursts==(count+15)/16&&peak_dma<32768&&rearms>0&&rearms<=bursts/4+1;
+        if(core->busRead32(core,BASE+0x41c)==1){
+            unsigned calls=core->busRead32(core,BASE+0x414),sleep=core->busRead32(core,BASE+0x418);
+            printf("BIOS HALT: %u waits, %.2f%% of batch clock in HALT calls, %u/%u active video frames observed halted\n",
+                   calls,bursts?100.0*sleep/bursts/32768:0.0,halted_frames,active_frames);
+            oracle_ok &= calls+2>=bursts&&calls<=bursts+1&&sleep>0&&
+                (uint64_t)sleep<(uint64_t)bursts*32768&&halted_frames>0;
+        }else oracle_ok &= halted_frames==0;
     }
     oracle_ok &= blocks==(count+3)/4 && cycles>0 && maximum<8192;
 #ifdef GBA_DUPLEX
