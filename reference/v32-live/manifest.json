@@ -1,0 +1,82 @@
+{
+  "native_symbol_source_sha256": "bc679576d03c4767fc667ca518aad4e1b445794350353437f6e8ad23c72bc929",
+  "native_source_commit": "5e387239949b2e81ca0c1afe3248f6355e427a80",
+  "native_symbol_count": 8824,
+  "native_B1_symbols": 128,
+  "caller_startup_events": [
+    [
+      "A",
+      160
+    ],
+    [
+      "C",
+      80
+    ],
+    [
+      "Z",
+      3745
+    ],
+    [
+      "S",
+      64
+    ],
+    [
+      "COND",
+      3600
+    ],
+    [
+      "R",
+      1712
+    ],
+    [
+      "E",
+      8
+    ]
+  ],
+  "answer_startup_events": [
+    [
+      "AC",
+      288
+    ],
+    [
+      "CA",
+      128
+    ],
+    [
+      "AC",
+      64
+    ],
+    [
+      "Z",
+      16
+    ],
+    [
+      "COND",
+      3600
+    ],
+    [
+      "R",
+      184
+    ],
+    [
+      "Z",
+      3641
+    ],
+    [
+      "COND",
+      1552
+    ],
+    [
+      "R3",
+      128
+    ],
+    [
+      "E",
+      8
+    ]
+  ],
+  "caller_startup_crc": "ca8bf9b5",
+  "answer_startup_crc": "a9b08970",
+  "caller_data_crc": "b9a00a4c",
+  "answer_data_crc": "9bc0293e"
+}

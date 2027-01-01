@@ -390,3 +390,55 @@ Comparison ROM is approximately 936 KiB. The original small live
 synthesizer and its seven prior ROM variants remain available separately.
 The next step is to port the different modulation transmitters to ARM7
 and compare their signals with these reference calls.
+
+## Live V.32bis transmitter (v0.6.0)
+
+**[Download the live V.32bis ROM](https://github.com/cryan209/gba-modem-demo/releases/download/v0.6.0/baud-modem-v32bis-live.gba)**
+
+![V.32bis live transmitter data mode in mGBA](docs/gba-v32bis-live.png)
+
+This is a separate small cartridge with **no recorded PCM**. A starts or
+restarts, B stops. Both line sides generate actual signals on the ARM7:
+
+- Dial tone / DTMF 2900, ANSam and V.21 CI/CM/JM/CJ with the six-octet
+  V.32bis/V.22bis offer recovered from a native call.
+- Clause 6 AA/CC, AC/CA, quiet and NT S intervals, S/S-bar, TRN, repeated
+  R1/R2/R3 words and E. The timing schedule follows a native closed-loop
+  V.32bis trace; this is **not receiver-driven**. Absolute carrier phase
+  and a fixed 477-sample call offset align it with that measured waveform.
+- B1: 128 all-ones symbols, with continuous 23-bit GPC/GPA scrambler and
+  differential state carried from TRN through R/E, convolutional state
+  reset at E. Then 14,400 bit/s, 2400 baud, 128-point eight-state TCM.
+- The caller's packed line bits are reconstructed from the native TX
+  symbol dump; every constellation point must be re-encoded on the GBA.
+  The answerer synthesizes a continuous idle HDLC flag stream. These
+  are TX examples, not a genuine data transfer between GBA modems.
+- Nine-tap, ten-phase fixed-point RRC, 1800 Hz DDS and 8 kHz waveform
+  generation, resampled at the exact 125:128 ratio for 8192 Hz audio.
+  Quiet release tail is simulated; no V.42 receiver/release logic.
+
+The fixture generator reads the existing native Python transmitter
+reference and V.17/V.32bis filter/constellation tables; only constants,
+packed bits and expected checksums enter the small ROM. The original
+native caller symbol dump and phase schedule are retained under
+`reference/v32-live/`. To reproduce the call and symbol dump using the
+same v90modem build:
+
+```sh
+V32BIS_TRACE=1 V32BIS_SYM_DUMP_TX=/tmp/v32-tx \
+  V90MODEM_ROOT=~/v90modem python3 capture_mode.py /tmp/v32-native --mode v32bis
+# The dump is /tmp/v32-tx-14400. Fixture generation uses the curated trace.
+V90MODEM_ROOT=~/v90modem python3 gen_v32_live.py
+make test-v32-live CC_ARM=/opt/homebrew/opt/llvm/bin/clang
+```
+
+Actual ARM7/mGBA validation: 9,369 caller and 9,609 answer training
+symbols match the independent reference CRCs; all 8,824 caller B1/data
+symbol indices match the original native dump; 8,824 answer B1/data
+indices match the independent idle-stream encoder. 117,188 stereo
+speaker frames match the host CRC, A/B controls and full repeat pass.
+780 V.21 framed bits independently decoded from the real emulated speaker.
+Seven training/caller-data windows correlate 0.978–0.983 with the native
+G.711 waveform using a single speaker FIFO delay. 36.38% average and
+59.46% peak audio processing budget; zero missed deadlines. ROM ~21 KiB.
+The actual V.32bis receiver and responsive handshake remain future work.

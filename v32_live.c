@@ -1,0 +1,155 @@
+/* Live V.32bis transmitter. Fixed schedule from native clause 6 trace;
+ * no PCM recording, no receiver or actual connection. First 128 data symbols
+ * B1, then native caller input bits and answerer HDLC idle flags. */
+#include "v32_live.h"
+#include "v32_fixture.h"
+#include "sine256.h"
+#define FNV 2166136261u
+#define STEP8(hz) ((uint32_t)(((uint64_t)(hz)*4294967296ULL+4000)/8000))
+#define START_CALL 33597u
+#define START_ANS 32957u
+#define V8_ANSWER_END 32480u
+#define SOURCE_END 101800u
+enum { A,C,AC,CA,Z,S,COND,R,R3,E };
+typedef struct { uint16_t n;uint8_t kind; } event_t;
+static const event_t caller[]={{160,A},{80,C},{3745,Z},{64,S},{3600,COND},{1712,R},{8,E}};
+static const event_t answer[]={{288,AC},{128,CA},{64,AC},{16,Z},{3600,COND},{184,R},{3641,Z},{1552,COND},{128,R3},{8,E}};
+static const uint8_t diff4[4][4]={{2,3,0,1},{0,2,1,3},{3,1,2,0},{1,0,3,2}};
+static const uint8_t trellis[8][4]={{0,2,3,1},{4,7,5,6},{1,3,2,0},{7,4,6,5},{2,0,1,3},{6,5,7,4},{3,1,0,2},{5,6,4,7}};
+static unsigned scramble(v32_lane_t *s,unsigned b){
+    b=(b^(s->reg>>(s->role?4:17))^(s->reg>>22))&1;
+    s->reg=((s->reg<<1)|b)&0x7fffff;return b;
+}
+void v32_lane_start(v32_lane_t *s,unsigned role){
+    s->reg=0;/* Native capture has a three-sample shaper/clock origin offset. */
+    s->phase=0x53333333u; /* 117 degrees; arbitrary absolute carrier phase */
+    s->train_crc=s->data_crc=FNV;
+    s->role=role;s->ev=s->pos=s->train_count=s->data_count=s->diff=s->conv=s->baud=0;
+    for(unsigned i=0;i<9;i++)s->i[i]=s->q[i]=0;
+}
+unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
+    const event_t *events=s->role?answer:caller;
+    unsigned n=s->role?sizeof answer/sizeof*answer:sizeof caller/sizeof*caller;
+    unsigned k=255;const int8_t *map=v32_map_4800;
+    if(s->ev<n){
+        event_t e=events[s->ev];unsigned p=s->pos;
+        switch(e.kind){
+        case A:k=0;break;case C:k=3;break;case AC:k=p&1?3:0;break;case CA:k=p&1?0:3;break;
+        case S:k=p&1?2:0;break;
+        case COND:
+            if(p<256)k=p&1?2:0;
+            else if(p<272)k=p&1?1:3;
+            else{
+                if(p==272)s->reg=0;
+                unsigned b0=scramble(s,1),b1=scramble(s,1);
+                k=p<528?(b0?3:0):b0|(b1<<1);s->diff=k;
+            }break;
+        case R:case R3:case E:{
+            unsigned word=e.kind==R?0x9ff0:e.kind==R3?0x9990:0x999f;
+            unsigned shift=(p&7)*2;
+            unsigned b0=scramble(s,(word>>shift)&1),b1=scramble(s,(word>>(shift+1))&1);
+            k=s->diff=diff4[s->diff][b0|(b1<<1)];
+            break;}
+        default:break;
+        }
+        s->train_crc=(s->train_crc^k)*16777619u;s->train_count++;
+        if(++s->pos==e.n){s->pos=0;s->ev++;}
+    }else if(s->data_count<V32_DATA_SYMBOLS){
+        unsigned p=s->data_count,q=0;
+        for(unsigned i=0;i<6;i++){
+            unsigned b=1;
+            if(p>=128){
+                unsigned j=(p-128)*6+i;
+                b=s->role?((0x7e>>(j&7))&1):((v32_caller_bits[j>>3]>>(j&7))&1);
+            }
+            q|=scramble(s,b)<<i;
+        }
+        s->diff=(s->diff+(q&3))&3;s->conv=trellis[s->conv][s->diff];
+        k=((q<<1)&0x78)|(s->diff<<1)|(s->conv>>2);
+        map=v32_map_14400;s->data_count++;s->data_crc=(s->data_crc^k)*16777619u;
+    }
+    *re=k==255?0:map[k*2];*im=k==255?0:map[k*2+1];return k;
+}
+static int8_t clip(int32_t v){
+    if(v>127)v=127;if(v< -127)v=-127;return (int8_t)v;
+}
+int8_t v32_lane_sample(v32_lane_t *s){
+    /* Native V.17/32bis 8kHz bank: 2400 baud, ten fractional phases,
+     * nine taps, continuous shaper/carrier across E -> B1. */
+    if((s->baud+=3)>=10){
+        s->baud-=10;int re,im;v32_lane_symbol(s,&re,&im);
+        for(unsigned i=0;i<8;i++){s->i[i]=s->i[i+1];s->q[i]=s->q[i+1];}
+        s->i[8]=re;s->q[8]=im;
+    }
+    const int16_t *c=v32_rrc+(9-s->baud)*9;
+    int32_t i=0,q=0;
+    for(unsigned j=0;j<9;j++){i+=s->i[j]*c[j];q+=s->q[j]*c[j];}
+    unsigned p=s->phase>>24;s->phase+=STEP8(1800);
+    int32_t mix=(i>>7)*sine256[(p+64)&255]-(q>>7)*sine256[p];
+    /* -14 dBm0 native TX gain: ~4 signed speaker counts per I/Q unit. */
+    return clip((mix+262144)>>19);
+}
+static int8_t dial(uint32_t t){
+    unsigned f=350,g=440;
+    if(t>=4096){
+        unsigned d=(t-4096)/1536;
+        if(d>=4||((t-4096)%1536)>=1024)return 0;
+        static const uint16_t lo[]={697,852,941,941},hi[]={1336,1477,1336,1336};
+        f=lo[d];g=hi[d];
+    }
+    return (int8_t)((sine256[((t*f)>>5)&255]+sine256[((t*g)>>5)&255])>>9);
+}
+static unsigned framed(unsigned bit,const uint8_t *bytes,unsigned n){
+    /* Ten marks then asynchronous 8N1 bytes, bit indices are relative. */
+    if(bit<10)return 1;
+    bit-=10;if(bit>=n*10)return 1;
+    unsigned slot=bit%10;if(!slot)return 0;if(slot==9)return 1;
+    return (bytes[bit/10]>>(slot-1))&1;
+}
+static int8_t v8(v32_live_t *s,unsigned role,unsigned t){
+    static const uint8_t ci[]={0x00,0xc1},menu[]={0xe0,0xc1,0x05,0x13,0x10,0x2a};
+    unsigned bit=0,start=0,active=0;
+    if(!role){
+        if(t>=7840&&t<11040){start=7840;bit=framed(((t-start)*3/80)%30,ci,2);active=1;}
+        else if(t>=20160&&t<31360){start=20160;bit=framed(((t-start)*3/80)%70,menu,6);active=1;}
+        else if(t>=31360&&t<32160){unsigned b=(t-31360)*3/80;start=20160;bit=b%10==9;active=1;}
+    }else{
+        if(t>=7680&&t<24480){
+            uint32_t dt=t-7680;
+            unsigned p=(dt*STEP8(2100)+(dt/3600%2?0x80000000u:0))>>24;
+            int32_t am=(sine256[(dt*STEP8(15))>>24]>>3)+16384;
+            return clip((sine256[p]*am)>>23);
+        }
+        if(t>=25080&&t<V8_ANSWER_END){start=25080;bit=framed(((t-start)*3/80)%70,menu,6);active=1;}
+    }
+    if(!active){s->v8phase[role]=0;return 0;}
+    unsigned ix=s->v8phase[role]>>24;
+    s->v8phase[role]+=role?(bit?STEP8(1650):STEP8(1850)):(bit?STEP8(980):STEP8(1180));
+    return (int8_t)(sine256[ix]>>9);
+}
+void v32_live_start(v32_live_t *s,unsigned mode){
+    s->mode=mode;s->stage=REF_DIAL;s->t=0;s->crc=FNV;s->source_crc=FNV;s->source_count=0;
+    s->frac=128;s->source_time=0;s->v8phase[0]=s->v8phase[1]=0;s->x=s->y=0;
+    v32_lane_start(&s->lane[0],0);v32_lane_start(&s->lane[1],1);
+}
+void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
+    *a=*b=0;if(s->stage==REF_READY||s->stage==REF_END)return;
+    if(s->t<REF_PREFIX){*a=dial(s->t);}
+    else {
+        if(s->frac>=128){
+            s->frac-=128;
+            unsigned t=s->source_time++;
+            if(t>=SOURCE_END){s->stage=REF_END;return;}
+            s->x=t<START_CALL?v8(s,0,t):v32_lane_sample(&s->lane[0]);
+            s->y=t<START_ANS?v8(s,1,t):v32_lane_sample(&s->lane[1]);
+            s->source_count++;
+            s->source_crc=(s->source_crc^(uint8_t)s->x)*16777619u;
+            s->source_crc=(s->source_crc^(uint8_t)s->y)*16777619u;
+            if(s->lane[0].data_count==V32_DATA_SYMBOLS&&s->lane[1].data_count==V32_DATA_SYMBOLS)s->stage=REF_RELEASE;
+            else if(s->lane[0].data_count>=128&&s->lane[1].data_count>=128)s->stage=REF_DATA;
+            else s->stage=REF_TRAIN;
+        }
+        *a=s->x;*b=s->y;s->frac+=125;
+    }
+    s->crc=(s->crc^(uint8_t)*a)*16777619u;s->crc=(s->crc^(uint8_t)*b)*16777619u;s->t++;
+}

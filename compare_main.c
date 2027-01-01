@@ -1,5 +1,11 @@
 /* Reference comparison player, not an interoperable modem. */
 #include "compare_audio.h"
+#ifdef GBA_V32_LIVE
+#include "v32_live.h"
+#define compare_t v32_live_t
+#define compare_start v32_live_start
+#define compare_next v32_live_next
+#endif
 #include "font5x7.h"
 #define R16(a) (*(volatile uint16_t *)(a))
 #define R32(a) (*(volatile uint32_t *)(a))
@@ -38,22 +44,40 @@ static void draw(void){
     for(unsigned i=0;i<240*160/2;i++)VRAM[i]=0;
     PAL[0]=RGB(1,3,5);PAL[1]=GREEN;PAL[2]=INK;PAL[3]=AMBER;
     text(8,4,"BAUD MODEM",1,2);
+#ifdef GBA_V32_LIVE
+    text(8,22,"V.32BIS LIVE TRANSMITTER",3,1);
+    text(8,38,"14400 / 14400 - 2400 BAUD",1,1);
+    text(8,51,"S / S-BAR / TRN / R / E",2,1);
+    text(8,64,"B1 / 128 QAM TRELLIS DATA",2,1);
+    text(8,76,"SCRIPTED STARTUP - NO RX",3,1);
+#else
     text(8,22,"NATIVE CALL REFERENCE PLAYER",3,1);
     static const char *const labels[]={"V.32BIS  14400 / 14400","V.34     33600 / 33600","V.90     31200 / 56000","V.92     48000 / 56000"};
     for(unsigned i=0;i<4;i++){
         PAL[16+i]=DIM;rect(9,37+12*i,5,7,16+i);text(20,37+12*i,labels[i],16+i,1);
     }
+#endif
     text(8,89,"CALLER L",2,1);text(128,89,"ANSWER R",2,1);
     for(unsigned j=0;j<2;j++)for(unsigned i=0;i<12;i++){
         unsigned c=32+j*12+i;PAL[c]=DIM;rect(8+120*j+8*i,99,6,7,c);
     }
+#ifdef GBA_V32_LIVE
+    static const char *const phases[]={"READY","DIAL","TRAIN","DATA","TAIL","END"};
+#else
     static const char *const phases[]={"READY","DIAL","TRAIN","DATA","DISC","END"};
+#endif
     for(unsigned i=0;i<6;i++){PAL[64+i]=DIM;text(8+39*i,115,phases[i],64+i,1);}
+#ifdef GBA_V32_LIVE
+    text(8,128,"A START / RESTART",2,1);
+#else
     text(8,128,"UP / DOWN SELECT   A PLAY",2,1);
+#endif
     text(8,140,"B STOP   NO LIVE LINE",2,1);
 }
 static void panel(unsigned left,unsigned right){
+#ifndef GBA_V32_LIVE
     for(unsigned i=0;i<4;i++)PAL[16+i]=i==mode?GREEN:INK;
+#endif
     for(unsigned i=0;i<6;i++)PAL[64+i]=i==call.stage?AMBER:DIM;
     for(unsigned i=0;i<12;i++){
         PAL[32+i]=i<left?GREEN:DIM;
@@ -62,7 +86,7 @@ static void panel(unsigned left,unsigned right){
 }
 void gba_main(void){
     R16(0x04000208)=0;R16(0x04000102)=0;R16(0x04000106)=0;R16(0x0400010a)=0;
-    for(unsigned i=0;i<=10;i++)DBG[i]=0;
+    for(unsigned i=0;i<=18;i++)DBG[i]=0;
     DBG[0]=0x434f4d50;mode=0;call.stage=REF_READY;draw();panel(0,0);
     R16(0x04000084)=0x80;R16(0x04000088)=0x200;R16(0x04000082)=0x9a0c;
     for(unsigned i=0;i<4;i++){R32(0x040000a0)=0;R32(0x040000a4)=0;}
@@ -75,7 +99,9 @@ void gba_main(void){
         R16(0x04000202)=TIMER1_BIT;
         uint16_t began=R16(0x04000108);
         unsigned keys=(~R16(0x04000130))&0xc3,press=keys&~prev;prev=keys;
+#ifndef GBA_V32_LIVE
         if(press&0xc0){mode=(mode+((press&0x40)?3:1))&3;call.stage=REF_READY;panel(0,0);}
+#endif
         if(press&1){compare_start(&call,mode);DBG[6]=DBG[7]=DBG[8]=DBG[9]=0;lp=rp=blocks=0;}
         if(press&2){call.stage=REF_READY;panel(0,0);}
         unsigned live=call.stage>=REF_DIAL&&call.stage<REF_END;
@@ -89,6 +115,14 @@ void gba_main(void){
         R32(0x040000a0)=aw;R32(0x040000a4)=bw;
         DBG[1]=mode;DBG[2]=call.stage;DBG[3]=call.t;DBG[4]=call.crc;DBG[5]=call.source_crc;
         DBG[10]=call.source_count;
+#ifdef GBA_V32_LIVE
+        if(live&&call.stage==REF_END){
+            for(unsigned lane=0;lane<2;lane++){
+                DBG[11+lane*4]=call.lane[lane].train_count;DBG[12+lane*4]=call.lane[lane].train_crc;
+                DBG[13+lane*4]=call.lane[lane].data_count;DBG[14+lane*4]=call.lane[lane].data_crc;
+            }
+        }
+#endif
         if(++blocks==64||(live&&call.stage==REF_END)){
             panel((lp*12+127)>>7,(rp*12+127)>>7);blocks=lp=rp=0;
         }
