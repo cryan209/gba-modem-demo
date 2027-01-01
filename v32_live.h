@@ -2,10 +2,27 @@
 #define BAUD_V32_LIVE_H
 #include "compare_audio.h"
 #include "v21_rx.h"
+enum { V32_AUTO, V32_HOLD, V32_LOOP_CI, V32_LOOP_ANS, V32_LOOP_MENU,
+       V32_LOOP_CJ, V32_LOOP_AC, V32_LOOP_S, V32_LOOP_SBAR, V32_LOOP_TRN,
+       V32_LOOP_R, V32_LOOP_E, V32_LOOP_B1, V32_LOOP_DATA, V32_MODES };
+enum { TRACE_CI, TRACE_CM, TRACE_JM, TRACE_CJ, TRACE_DTE, TRACE_QAM,
+       TRACE_ANS, TRACE_AC, TRACE_A, TRACE_S, TRACE_TSYM, TRACE_R, TRACE_E, TRACE_B1 };
+enum { TRACE_TX, TRACE_RX, TRACE_DET };
+#define V32_TRACE_CAP 256u
+typedef struct {
+    uint32_t stamp;
+    uint8_t lane,dir,kind,n,bytes[8];
+} v32_trace_event_t;
+typedef struct {
+    unsigned ordinal,phase,slot,byte;
+    uint8_t payload[6];
+} v32_tx_trace_t;
 typedef struct {
     uint32_t reg,phase,train_crc,data_crc;
     unsigned role,ev,pos,train_count,data_count,diff,conv,baud;
-    unsigned stream,pattern,prbs,acq_gate,acquired,sync_seen;
+    unsigned stream,pattern,prbs,acq_gate,acquired,sync_seen,test;
+    unsigned trace_ready,trace_kind,train_trace_ready,control_ready,control_kind,control_word;
+    uint8_t trace_dte[6],trace_qam[8],trace_train[8];
     int16_t i[9],q[9];
 } v32_lane_t;
 typedef struct {
@@ -23,6 +40,14 @@ typedef struct {
     v32_acq_rx_t ac[2],sync[2];
     uint32_t ci_end,ans_start,ans_end,cm_start,cm_end,cj_end,jm_start,jm_end,training_start[2];
     unsigned v8_result,acq_result,sync_result,mute;
+    v32_tx_trace_t tx_trace[2];
+    #if defined(__arm__) && !defined(__APPLE__)
+    v32_trace_event_t *trace;
+#else
+    v32_trace_event_t trace[V32_TRACE_CAP];
+#endif
+    unsigned trace_head,trace_count,trace_total;
+    uint32_t trace_crc;
 } v32_live_t;
 void v32_live_start(v32_live_t *s,unsigned mode);
 void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b);
@@ -33,6 +58,7 @@ enum { V32_PRBS, V32_ALT, V32_FLAGS };
 unsigned v32_live_phase(const v32_live_t *s,unsigned role);
 void v32_acq_init(v32_acq_rx_t *s,unsigned alternating);
 void v32_acq_push(v32_acq_rx_t *s,int8_t sample);
+const v32_trace_event_t *v32_trace_get(const v32_live_t *s,unsigned index);
 void v32_live_set_pattern(v32_live_t *s,unsigned pattern);
 /* Public, directly testable transmitter symbol and 8kHz sample paths. */
 void v32_lane_start(v32_lane_t *s,unsigned role);

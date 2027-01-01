@@ -21,7 +21,97 @@
 static compare_t call;
 static unsigned mode;
 #ifdef GBA_V32_LIVE
-static unsigned pattern;
+static unsigned pattern,view,menu_choice,scroll,ui_row,ui_dirty,ui_total,ui_first,ui_visible,tile_front;
+enum { VIEW_PANEL, VIEW_LOG, VIEW_MENU };
+#define TILEMAP ((volatile uint16_t *)(0x0600f000u+((tile_front^1u)<<11)))
+#define TILEFONT ((volatile uint32_t *)0x0600c000)
+#define MODE_LOOP 192
+#define T_DET 12
+#define T_TX 13
+#define T_RX 14
+#define T_TEXT 15
+static const char *const mode_name[V32_MODES]={
+    "AUTO TRACE CALL","HOLD LIVE CALL","CI V.21 LOW","ANSAM 2100 HZ","CM / JM V.21",
+    "CJ V.21 LOW","A/C AND AC","S SYNCHRONIZATION","S-BAR SYNC","TRN QPSK",
+    "RATE R WORDS","E RATE WORD","B1 ALL ONES","DATA 128 QAM"};
+static const char *const trace_name[]={"CI","CM","JM","CJ","DTE","QAM","ANS","AC","A/C","S","T4","R","E","B1"};
+/* Mode-0 text tiles occupy otherwise unused VRAM. The full front-panel
+ * bitmap is preserved when switching screens; no large timed blits. */
+__attribute__((section(".romtext"),noinline)) static void init_tiles(void){
+    for(unsigned i=0;i<59;i++)for(unsigned y=0;y<8;y++){
+        uint32_t bits=0;
+        for(unsigned x=0;x<5;x++)if(y<7&&(font5x7[i][x]&(1u<<y)))bits|=1u<<(4*x);
+        TILEFONT[i*8+y]=bits;
+    }
+    for(unsigned i=0;i<2*32*32;i++)((volatile uint16_t *)0x0600f000)[i]=0;
+    PAL[16*T_TX+1]=GREEN;PAL[16*T_RX+1]=AMBER;PAL[16*T_TEXT+1]=INK;PAL[16*T_DET+1]=RGB(9,22,31);
+    R16(0x04000008)=(3u<<2)|(30u<<8);R16(0x04000010)=R16(0x04000012)=0;
+}
+static void tile_line(unsigned row,const char *str,unsigned bank){
+    unsigned j=0;
+    for(;j<30&&str[j];j++){
+        unsigned c=(uint8_t)str[j];TILEMAP[row*32+j]=(bank<<12)|(c>=32&&c<=90?c-32:0);
+    }
+    for(;j<30;j++)TILEMAP[row*32+j]=0;
+}
+static void show_view(unsigned v){
+    view=v;ui_dirty=1;ui_row=0;
+    if(v==VIEW_PANEL)R16(0x04000000)=0x0404;
+}
+static char *append(char *p,const char *s){while(*s)*p++=*s++;return p;}
+static char *hexbyte(char *p,unsigned x){
+    static const char h[]="0123456789ABCDEF";*p++=h[x>>4&15];*p++=h[x&15];return p;
+}
+static void log_line(unsigned row,unsigned absolute){
+    unsigned first=call.trace_total-call.trace_count;
+    if(absolute<first||absolute>=call.trace_total){tile_line(row,"",T_TEXT);return;}
+    const v32_trace_event_t *e=v32_trace_get(&call,absolute-first);
+    char line[31],*p=line;
+    unsigned d=((e->stamp>>13)*10+((e->stamp&8191)*10>>13))%10000;
+    *p++='0'+d/1000;*p++='0'+d/100%10;*p++='0'+d/10%10;*p++='.';*p++='0'+d%10;
+    *p++=' ';*p++=e->lane?'A':'C';*p++=' ';
+    p=append(p,e->dir==TRACE_TX?(e->n==8?"TX":"TX "):e->dir==TRACE_RX?"RX ":"DET ");
+    p=append(p,trace_name[e->kind]);
+    if(e->n){*p++=' ';for(unsigned i=0;i<e->n;i++)p=hexbyte(p,e->bytes[i]);}
+    *p=0;tile_line(row,line,e->dir==TRACE_TX?T_TX:e->dir==TRACE_RX?T_RX:T_DET);
+}
+static void ui_step(void){
+    if(view==VIEW_PANEL)return;
+    if(!ui_dirty&&view==VIEW_LOG&&ui_total!=call.trace_total){
+        if(scroll&&call.trace_total>ui_total){
+            unsigned max=call.trace_count>16?call.trace_count-16:0;
+            scroll+=call.trace_total-ui_total;if(scroll>max)scroll=max;
+        }
+        ui_dirty=1;ui_row=0;
+    }
+    if(!ui_dirty)return;
+    unsigned r=ui_row++;
+    if(view==VIEW_MENU){
+        if(r==0)tile_line(r,"PROTOCOL LOOP / FULL CALL",T_TEXT);
+        else if(r==1)tile_line(r,"UP DOWN CHOOSE - A RUN",T_DET);
+        else if(r<2+V32_MODES){
+            unsigned i=r-2;
+            char line[31],*p=line;
+            *p++=i==menu_choice?'>':' ';*p++=' ';p=append(p,mode_name[i]);*p=0;
+            tile_line(r,line,i==menu_choice?T_TX:T_TEXT);
+        }else if(r==17)tile_line(r,"LOOPS DO NOT NEGOTIATE",T_DET);
+        else if(r==18)tile_line(r,"B STOP   START BACK",T_TEXT);
+        else if(r==19)tile_line(r,"SELECT TRACE",T_TEXT);
+        else tile_line(r,"",T_TEXT);
+    }else{
+        if(r==0){
+            if(scroll>call.trace_count)scroll=call.trace_count;
+            ui_total=call.trace_total;unsigned end=ui_total-scroll;
+            ui_visible=call.trace_count-scroll;if(ui_visible>16)ui_visible=16;
+            ui_first=end-ui_visible;tile_line(0,"TRACE  C CALLER A ANSWER",T_TEXT);
+        }else if(r==1)tile_line(r,"TX GREEN RX AMBER DET CYAN",T_TEXT);
+        else if(r>=2&&r<18){
+            if(r-2<ui_visible)log_line(r,ui_first+r-2);else tile_line(r,"",T_TEXT);
+        }else if(r==18)tile_line(r,"DTE/QAM TX SAMPLES - NO RX QAM",T_DET);
+        else tile_line(r,"UP DOWN SCROLL SELECT PANEL",T_TEXT);
+    }
+    if(ui_row>=20){tile_front^=1;R16(0x04000008)=(3u<<2)|((30u+tile_front)<<8);R16(0x04000000)=0x0100;ui_dirty=0;ui_row=0;}
+}
 #define LPH 64
 #define RPH 80
 #define LCD 96
@@ -79,7 +169,7 @@ __attribute__((section(".romtext"),noinline)) static void draw(void){
     PAL[0]=RGB(1,3,5);PAL[1]=GREEN;PAL[2]=INK;PAL[3]=AMBER;
 #ifdef GBA_V32_LIVE
     text(8,1,"BAUD V.32BIS",1,2);
-    text(153,2,"AUTO",MODE_AUTO,1);text(183,2,"HOLD",MODE_HOLD,1);
+    text(153,2,"AUTO",MODE_AUTO,1);text(183,2,"HOLD",MODE_HOLD,1);text(210,2,"LOOP",MODE_LOOP,1);
     text(153,11,"PRBS",PAT_PRBS,1);text(183,11,"55",PAT_ALT,1);text(201,11,"FLAG",PAT_FLAG,1);
     text(8,18,"TX 14400 / 2400 BD",2,1);text(124,18,"RX",2,1);
     text(140,18,"CI",RX_CI,1);text(156,18,"CM",RX_CM,1);
@@ -98,7 +188,7 @@ __attribute__((section(".romtext"),noinline)) static void draw(void){
     for(unsigned j=0;j<2;j++)for(unsigned i=0;i<12;i++){
         unsigned c=32+j*12+i;PAL[c]=DIM;rect(8+120*j+8*i,136,6,5,c);
     }
-    text(8,148,"A DIAL B STOP SEL D-PAD L/R RX",2,1);text(210,148,"FAIL",RX_FAIL,1);
+    text(8,148,"A RUN B STOP SEL LOG START MENU",2,1);text(210,148,"FAIL",RX_FAIL,1);
 #else
     text(8,4,"BAUD MODEM",1,2);
     text(8,22,"NATIVE CALL REFERENCE PLAYER",3,1);
@@ -125,15 +215,15 @@ static void panel(unsigned left,unsigned right){
     }
     counter(LCD,call.lane[0].train_count+call.lane[0].data_count,GREEN);
     counter(RCD,call.lane[1].train_count+call.lane[1].data_count,AMBER);
-    PAL[MODE_AUTO]=mode?DIM:GREEN;PAL[MODE_HOLD]=mode?GREEN:DIM;
+    PAL[MODE_AUTO]=mode==V32_AUTO?GREEN:DIM;PAL[MODE_HOLD]=mode==V32_HOLD?GREEN:DIM;PAL[MODE_LOOP]=mode>=V32_LOOP_CI?GREEN:DIM;
     PAL[PAT_PRBS]=mode&&pattern==V32_PRBS?GREEN:DIM;
     PAL[PAT_ALT]=mode&&pattern==V32_ALT?GREEN:DIM;
     PAL[PAT_FLAG]=mode&&pattern==V32_FLAGS?GREEN:DIM;
     unsigned ci=mode&&call.rx_low.ci,cm=mode&&call.rx_low.cm,jm=mode&&call.rx_high.jm,cj=mode&&call.rx_low.cj;
     PAL[RX_CI]=ci?GREEN:DIM;PAL[RX_CM]=cm?GREEN:DIM;
     PAL[RX_JM]=jm?AMBER:DIM;PAL[RX_CJ]=cj?GREEN:DIM;
-    PAL[RX_AC]=mode&&call.acq_result==1?GREEN:DIM;
-    PAL[RX_S]=mode&&call.sync_result==1?GREEN:DIM;
+    PAL[RX_AC]=mode&&(call.acq_result==1||(mode==V32_LOOP_AC&&call.ac[0].detected&&call.ac[1].detected))?GREEN:DIM;
+    PAL[RX_S]=mode&&(call.sync_result==1||(mode>=V32_LOOP_S&&mode<=V32_LOOP_SBAR&&call.sync[0].detected&&call.sync[1].detected))?GREEN:DIM;
     PAL[RX_FAIL]=mode&&call.stage==REF_END&&(call.v8_result==2||call.acq_result==2||call.sync_result==2)?RGB(31,4,4):PAL[0];
     DBG[19]=lp;DBG[20]=rp;DBG[21]=pattern;
     DBG[23]=(ci?1:0)|(cm?2:0)|(jm?4:0)|(cj?8:0)|
@@ -145,6 +235,8 @@ static void panel(unsigned left,unsigned right){
     DBG[31]=call.training_start[0];DBG[32]=call.training_start[1];
     DBG[33]=call.rx_low.cm;DBG[34]=call.rx_high.jm;
     DBG[35]=call.rx_low.byte_crc;DBG[36]=call.rx_high.byte_crc;
+    DBG[37]=call.trace_total;DBG[38]=call.trace_crc;DBG[39]=call.trace_count;DBG[40]=call.trace_head;
+    DBG[41]=(uint32_t)(uintptr_t)call.trace;DBG[42]=view;DBG[43]=menu_choice;DBG[44]=scroll;
     for(unsigned lane=0;lane<2;lane++){
         DBG[11+lane*4]=call.lane[lane].train_count;DBG[12+lane*4]=call.lane[lane].train_crc;
         DBG[13+lane*4]=call.lane[lane].data_count;DBG[14+lane*4]=call.lane[lane].data_crc;
@@ -160,14 +252,18 @@ static void panel(unsigned left,unsigned right){
 }
 void gba_main(void){
     R16(0x04000208)=0;R16(0x04000102)=0;R16(0x04000106)=0;R16(0x0400010a)=0;
-    for(unsigned i=0;i<=36;i++)DBG[i]=0;
+    for(unsigned i=0;i<=45;i++)DBG[i]=0;
     DBG[0]=0x434f4d50;
 #ifdef GBA_V32_LIVE
     mode=1; /* Real-time HOLD is the normal interactive experience. */
 #else
     mode=0;
 #endif
-    call.stage=REF_READY;draw();panel(0,0);
+    call.stage=REF_READY;draw();
+#ifdef GBA_V32_LIVE
+    init_tiles();menu_choice=mode;show_view(VIEW_PANEL);
+#endif
+    panel(0,0);
     R16(0x04000084)=0x80;R16(0x04000088)=0x200;R16(0x04000082)=0x9a0c;
     for(unsigned i=0;i<4;i++){R32(0x040000a0)=0;R32(0x040000a4)=0;}
     R16(0x04000202)=TIMER1_BIT;R16(0x04000100)=(uint16_t)-2048;
@@ -178,21 +274,35 @@ void gba_main(void){
         while(!(R16(0x04000202)&TIMER1_BIT)){}
         R16(0x04000202)=TIMER1_BIT;
         uint16_t began=R16(0x04000108);
-        unsigned keys=(~R16(0x04000130))&0xf7,press=keys&~prev;prev=keys;
+        unsigned keys=(~R16(0x04000130))&0xff,press=keys&~prev;prev=keys;
 #ifndef GBA_V32_LIVE
         if(press&0xc0){mode=(mode+((press&0x40)?3:1))&3;call.stage=REF_READY;panel(0,0);}
 #else
-        if((press&4)&&(call.stage==REF_READY||call.stage==REF_END)){mode^=1;panel(0,0);}
-        if(mode&&(press&0xf0)){
+        if(press&8){if(view==VIEW_MENU)show_view(VIEW_PANEL);else{menu_choice=mode;show_view(VIEW_MENU);}}
+        if(press&4){if(view==VIEW_LOG)show_view(VIEW_PANEL);else{scroll=0;show_view(VIEW_LOG);}}
+        if(view==VIEW_MENU){
+            if(press&0xc0){menu_choice=(menu_choice+((press&0x40)?V32_MODES-1:1))%V32_MODES;ui_dirty=1;ui_row=0;}
+            if(press&1){mode=menu_choice;show_view(VIEW_PANEL);}
+        }else if(view==VIEW_LOG){
+            if(press&0xc0){
+                if(press&0x40){if(scroll+16<call.trace_count)scroll++;}
+                else if(scroll)scroll--;
+                ui_dirty=1;ui_row=0;
+            }
+        }else if(mode&&(press&0xf0)){
             pattern=(pattern+((press&0x60)?2:1))%3;v32_live_set_pattern(&call,pattern);DBG[22]=call.t;
         }
 #endif
         if(press&1){compare_start(&call,mode);DBG[6]=DBG[7]=DBG[8]=DBG[9]=0;lp=rp=blocks=0;
 #ifdef GBA_V32_LIVE
-            v32_live_set_pattern(&call,pattern);
+            v32_live_set_pattern(&call,pattern);scroll=0;ui_dirty=1;ui_row=0;
 #endif
         }
-        if(press&2){call.stage=REF_READY;panel(0,0);}
+        if(press&2){call.stage=REF_READY;panel(0,0);
+#ifdef GBA_V32_LIVE
+            if(view==VIEW_MENU)show_view(VIEW_PANEL);
+#endif
+        }
 #ifdef GBA_V32_LIVE
         unsigned held=(~R16(0x04000130))&0x300;
         call.mute=((held>>9)&1)|((held>>7)&2);
@@ -206,8 +316,14 @@ void gba_main(void){
             if(ap>lp)lp=ap;if(bp>rp)rp=bp;
         }
         R32(0x040000a0)=aw;R32(0x040000a4)=bw;
+        #ifdef GBA_V32_LIVE
+        DBG[45]=1; /* debugger snapshot is being updated */
+#endif
         DBG[1]=mode;DBG[2]=call.stage;DBG[3]=call.t;DBG[4]=call.crc;DBG[5]=call.source_crc;
         DBG[10]=call.source_count;
+#ifdef GBA_V32_LIVE
+        DBG[45]=0;
+#endif
 #ifdef GBA_V32_LIVE
         if(live&&call.stage==REF_END){
             for(unsigned lane=0;lane<2;lane++){
@@ -219,6 +335,9 @@ void gba_main(void){
         if((++blocks>=64&&(uint16_t)(R16(0x04000108)-began)<5100)||(live&&call.stage==REF_END)){
             panel((lp*12+127)>>7,(rp*12+127)>>7);blocks=lp=rp=0;
         }
+#ifdef GBA_V32_LIVE
+        else if((uint16_t)(R16(0x04000108)-began)<5900)ui_step();
+#endif
         unsigned elapsed=(uint16_t)(R16(0x04000108)-began);
         if(live){DBG[6]+=elapsed;DBG[7]++;if(elapsed>DBG[8])DBG[8]=elapsed;}
         if(R16(0x04000202)&TIMER1_BIT)DBG[9]++;

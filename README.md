@@ -533,3 +533,59 @@ AC and S) all time out, transmit zero B1/data symbols, and show FAIL,
 without an audio deadline miss. A fresh unmuted call after all four
 timeouts reaches data again with matching host sample CRC, no reset.
 The V.90 stereo cartridges retain their original output and V.8 receiver CRCs.
+
+## Protocol trace and live signal laboratory (v0.9.0)
+
+**[Download the V.32bis ROM](https://github.com/cryan209/gba-modem-demo/releases/download/v0.9.0/baud-modem-v32bis-live.gba)**
+
+![Actual V.32bis trace screen](docs/gba-v32bis-trace.png)
+![Protocol loop menu](docs/gba-v32bis-menu.png)
+![TX payload and QAM index samples](docs/gba-v32bis-trace-data.png)
+
+The controls have changed:
+
+- **Select** toggles the live scrolling trace and front panel while a call
+  or loop keeps running. Up/Down scroll through recent events. **B** stops
+  the transmitter but retains the trace; **A** starts a fresh trace.
+- **Start** opens the protocol menu. Choose AUTO, HOLD, or any of the
+  twelve continuous loops with Up/Down and A. Loops generate CI, ANSam,
+  CM/JM, CJ, A/C/AC, S, S-bar, TRN, R, E, B1 or 128-QAM data indefinitely.
+  They do not claim to negotiate a connection. The live waveform,
+  scrambler, trellis and filters continue to run on the ARM7.
+- In the panel, D-pad selects PRBS15, alternating 0x55 or HDLC flags.
+  Hold L/R to mute the corresponding internal receive path, including
+  during the FSK and acquisition loops.
+
+Trace entries are timestamped (seconds/tenths, wrapping after 999.9 s)
+and distinguish the originating TX or receiving endpoint (C caller,
+A answerer). Green **TX** V.21 payload bytes are reconstructed from the
+actual emitted start/data/stop bits. Amber **RX** entries are solely
+the frames decoded from the independently demodulated incoming samples.
+Cyan **DET** entries are receive tone/synchronization detections, not
+decoded bytes. Muting a receiver cannot create RX entries for that path.
+
+**TX T4** lists samples of actual training constellation indices (00–03,
+FF means a quiet symbol), **TX R/E** the transmitted pre-scrambler rate
+words (LSB-first byte order), **TX B1** the all-ones training bits,
+**TX DTE** selected payload octets, and **TX QAM** the corresponding
+eight emitted constellation indices. Data samples are deliberately
+bounded to eight consecutive symbols every two seconds per transmitter;
+the TX payload is not claimed to be received data. The 128-QAM data
+receiver, adaptive equalizer and R/E receive decoder are still absent.
+AUTO has TX trace only, not pretend RX.
+
+The trace stores the last 256 events in a 4 KiB EWRAM ring. Separate
+double-buffered mode-0 tilemaps keep the original mode-4 panel intact;
+the renderer redraws one row at a time only when sufficient audio
+processing time remains. The UI never writes to the signal generators
+except explicit user control input.
+
+mGBA regression: all 12 loops run continuously with sample CRCs matching
+the same native generators; CI loop wraps the 256-event ring with 334
+events while the trace stays open. The HOLD call's trace ring matched
+the host byte-for-byte (164 events, 11 demodulated V.21 frames and
+106 TX data snapshots). Muting the caller-to-answerer path in CM/JM loop
+suppresses the answerer's decoded CM while the caller still independently
+decodes JM. All four earlier receive-failure cases and a fresh unmuted
+redial pass. Over 135,000 data symbols each direction, 87.44% peak
+processing budget with the trace operating, zero missed audio deadlines.

@@ -18,16 +18,62 @@ static void header(FILE *f,unsigned n){
     wav16(f,1);wav16(f,2);wav32(f,32768);wav32(f,131072);wav16(f,4);wav16(f,16);
     fwrite("data",1,4,f);wav32(f,n*4);
 }
-static void screenshot(const color_t *v){
-    FILE *f=fopen("build/v32-live/data.ppm","wb");assert(f);fprintf(f,"P6\n240 160\n255\n");
+static void screenshot_at(const color_t *v,const char *path){
+    FILE *f=fopen(path,"wb");assert(f);fprintf(f,"P6\n240 160\n255\n");
     for(int i=0;i<240*160;i++){fputc(v[i]&255,f);fputc((v[i]>>8)&255,f);fputc((v[i]>>16)&255,f);}fclose(f);
+}
+static void screenshot(const color_t *v){screenshot_at(v,"build/v32-live/data.ppm");}
+static void menu_pick(struct mCore *c,unsigned wanted){
+    unsigned at=rd(c,1);key(c,8);assert(rd(c,42)==2);
+    while(at!=wanted){key(c,0x80);at=(at+1)%V32_MODES;}
+    assert(rd(c,43)==wanted);
+}
+static int tile_contains(struct mCore *c,unsigned row,const char *s){
+    for(unsigned x=0;x<30;x++){
+        unsigned n=0;
+        unsigned map=0x06000000+((c->busRead16(c,0x04000008)>>8&31)<<11);
+        while(s[n]&&x+n<30&&(c->busRead16(c,map+2*(row*32+x+n))&0x3ff)==(unsigned)(s[n]-32))n++;
+        if(!s[n])return 1;
+    }
+    return 0;
+}
+static void check_trace(struct mCore *c,const v32_live_t *h){
+    assert(rd(c,37)==h->trace_total&&rd(c,38)==h->trace_crc&&rd(c,39)==h->trace_count);
+    unsigned pos=rd(c,40),base=rd(c,41),rx=0,txdata=0;
+    assert(base>=0x02001000&&base+4096<0x02040000);
+    for(unsigned i=0;i<h->trace_count;i++){
+        const v32_trace_event_t *e=v32_trace_get(h,i);
+        unsigned addr=base+16*((pos-h->trace_count+i)&255);
+        assert(c->busRead32(c,addr)==e->stamp);
+        assert(c->busRead32(c,addr+4)==(e->lane|(e->dir<<8)|(e->kind<<16)|(e->n<<24)));
+        for(unsigned j=0;j<8;j++)assert(c->busRead8(c,addr+8+j)==e->bytes[j]);
+        if(e->dir==TRACE_RX){assert(e->kind<=TRACE_CJ);rx++;}
+        if(e->kind>=TRACE_DTE&&e->kind<=TRACE_QAM){assert(e->dir==TRACE_TX);txdata++;}
+        if(e->kind==TRACE_TSYM){assert(e->dir==TRACE_TX&&e->n==8);for(unsigned j=0;j<8;j++)assert(e->bytes[j]<4||e->bytes[j]==255);}
+        if(e->kind==TRACE_R){assert(e->dir==TRACE_TX&&e->n==2&&((e->bytes[0]==0xf0&&e->bytes[1]==0x9f)||(e->bytes[0]==0x90&&e->bytes[1]==0x99)));}
+        if(e->kind==TRACE_E){assert(e->dir==TRACE_TX&&e->n==2&&e->bytes[0]==0x9f&&e->bytes[1]==0x99);}
+        if(e->kind==TRACE_B1){assert(e->dir==TRACE_TX&&e->n==6);for(unsigned j=0;j<6;j++)assert(e->bytes[j]==255);}
+    }
+    printf("Actual ARM trace ring: %u events, %u recovered V.21 frames, %u TX data snapshots; byte-exact host match.\n",h->trace_count,rx,txdata);
+}
+static void assert_latest_dte(const v32_live_t *s,unsigned expected){
+    for(unsigned i=s->trace_count;i;i--){
+        const v32_trace_event_t *e=v32_trace_get(s,i-1);
+        if(e->lane==0&&e->kind==TRACE_DTE&&e->dir==TRACE_TX){
+            assert(e->n==6);for(unsigned j=0;j<6;j++)assert(e->bytes[j]==expected);return;
+        }
+    }
+    assert(0);
 }
 static void advance(v32_live_t *s,unsigned until){
     assert(until>=s->t);
     while(s->t<until){int8_t a,b;v32_live_next(s,&a,&b);assert(s->stage!=REF_END);}
 }
 static void compare_hold(struct mCore *c,v32_live_t *s){
-    advance(s,rd(c,3));assert(s->crc==rd(c,4)&&s->source_crc==rd(c,5));
+    while(rd(c,45)){c->runFrame(c);blip_clear(c->getAudioChannel(c,0));blip_clear(c->getAudioChannel(c,1));}
+    advance(s,rd(c,3));
+    if(s->crc!=rd(c,4)||s->source_crc!=rd(c,5))fprintf(stderr,"HOLD mismatch t%u crc %08x/%08x source %08x/%08x mode %u pattern %u/%u stage %u/%u\n",s->t,s->crc,rd(c,4),s->source_crc,rd(c,5),rd(c,1),s->lane[0].pattern,rd(c,21),s->stage,rd(c,2));
+    assert(s->crc==rd(c,4)&&s->source_crc==rd(c,5));
 }
 /* Independent floating-point waveforms, not the modem's DDS, give
  * positive and cross-mode negative controls for all three detectors. */
@@ -56,6 +102,7 @@ static void wait_timeout(struct mCore *c,blip_t *l,blip_t *r,unsigned mask){
         c->runFrame(c);blip_clear(l);blip_clear(r);
     }
     assert(rd(c,2)==REF_END&&rd(c,13)==0&&rd(c,17)==0&&rd(c,9)==0);
+    c->runFrame(c);blip_clear(l);blip_clear(r);
     assert(c->busRead16(c,0x05000000+2*191)==(31|(4<<5)|(4<<10)));
     c->setKeys(c,0);c->runFrame(c);key(c,2);
 }
@@ -90,7 +137,7 @@ int main(int argc,char **argv){
     blip_t *l=c->getAudioChannel(c,0),*r=c->getAudioChannel(c,1);
     blip_set_rates(l,c->frequency(c),32768);blip_set_rates(r,c->frequency(c),32768);
     for(unsigned i=0;i<30;i++)c->runFrame(c);assert(rd(c,0)==0x434f4d50&&rd(c,2)==REF_READY&&rd(c,1)==1);
-    key(c,4);assert(rd(c,1)==0); /* select finite reference regression */
+    menu_pick(c,V32_AUTO); /* select finite reference regression */
     blip_clear(l);blip_clear(r);c->setKeys(c,1);c->runFrame(c);c->setKeys(c,0);
     FILE *f=fopen("build/v32-live/actual-speaker.wav","wb");assert(f);header(f,0);
     unsigned frames=0,seen=0,shot=0,data_frames=0,phases[2]={0,0};double power[2]={0,0};
@@ -105,6 +152,7 @@ int main(int argc,char **argv){
     fseek(f,0,SEEK_SET);header(f,frames);fclose(f);
     printf("ARM sample CRC %08x / %08x, %u/%u frames; source %08x/%08x (%u frames), stages %x\n",rd(c,4),host.crc,rd(c,3),count,rd(c,5),host.source_crc,rd(c,10),seen);
     assert(rd(c,2)==REF_END&&rd(c,3)==count&&rd(c,4)==host.crc&&rd(c,5)==host.source_crc&&rd(c,10)==host.source_count&&(seen&0x3e)==0x3e);
+    check_trace(c,&host);
     for(unsigned i=0;i<2;i++){
         printf("Lane %u: training %u %08x; data %u %08x\n",i,rd(c,11+4*i),rd(c,12+4*i),rd(c,13+4*i),rd(c,14+4*i));
         assert(rd(c,11+4*i)==host.lane[i].train_count&&rd(c,12+4*i)==host.lane[i].train_crc&&rd(c,13+4*i)==host.lane[i].data_count&&rd(c,14+4*i)==host.lane[i].data_crc);
@@ -118,11 +166,18 @@ int main(int argc,char **argv){
     assert(rd(c,2)==REF_END&&rd(c,3)==count&&rd(c,4)==host.crc&&rd(c,9)==0);
     /* An actual sustained transmitter: no finite data fixture, selectable
      * DTE bit source, scrambler/filter/trellis run continuously. */
-    key(c,4);assert(rd(c,1)==1);
+    menu_pick(c,V32_HOLD);
     blip_clear(l);blip_clear(r);c->setKeys(c,1);c->runFrame(c);c->setKeys(c,0);
     FILE *hf=fopen("build/v32-live/hold-speaker.wav","wb");assert(hf);header(hf,0);
     unsigned hf_frames=0;
     for(unsigned i=0;i<3600;i++){
+        if(i==350||i==700)c->setKeys(c,4);
+        if(i==351||i==701)c->setKeys(c,0);
+        if(i==420){
+            assert(rd(c,42)==1&&tile_contains(c,0,"TRACE"));
+            unsigned tx=0,rx=0;for(unsigned row=2;row<18;row++){tx|=tile_contains(c,row,"TX");rx|=tile_contains(c,row,"RX");}
+            assert(tx&&rx);screenshot_at(video,"build/v32-live/trace.ppm");
+        }
         if(i<700){
             short x[4096],y[4096];int n=blip_read_samples(l,x,4096,0),m=blip_read_samples(r,y,4096,0);assert(n==m);
             for(int j=0;j<n;j++){wav16(hf,x[j]);wav16(hf,y[j]);}hf_frames+=n;
@@ -132,7 +187,7 @@ int main(int argc,char **argv){
     fseek(hf,0,SEEK_SET);header(hf,hf_frames);fclose(hf);
     assert(rd(c,2)==REF_DATA&&rd(c,13)>V32_DATA_SYMBOLS&&rd(c,17)>V32_DATA_SYMBOLS);
     assert(rd(c,19)==V32_DATA&&rd(c,20)==V32_DATA&&rd(c,9)==0);
-    v32_live_t hold;v32_live_start(&hold,1);compare_hold(c,&hold);
+    v32_live_t hold;v32_live_start(&hold,1);compare_hold(c,&hold);check_trace(c,&hold);
     assert(rd(c,23)==0x1ff&&rd(c,24)==1&&rd(c,25)==1&&rd(c,26)==1);
     assert(rd(c,27)==hold.rx_low.bit_count&&rd(c,28)==hold.rx_high.bit_count);
     assert(rd(c,29)==hold.rx_low.bit_crc&&rd(c,30)==hold.rx_high.bit_crc);
@@ -149,13 +204,25 @@ int main(int argc,char **argv){
     FILE *hr=fopen("build/v32-live/hold-host.raw","wb");assert(hr);
     for(unsigned i=0;i<8192*11;i++){int8_t a,b;v32_live_next(&ref,&a,&b);fputc((uint8_t)a,hr);fputc((uint8_t)b,hr);}
     fclose(hr);
+    key(c,4);assert(rd(c,42)==1);
+    unsigned redraw=0;
+    while((c->busRead16(c,0x04000000)&7)!=0&&redraw<15){c->runFrame(c);blip_clear(l);blip_clear(r);redraw++;}
+    assert((c->busRead16(c,0x04000000)&7)==0);
+    c->runFrame(c);blip_clear(l);blip_clear(r);
+    assert(tile_contains(c,0,"TRACE"));unsigned data_rows=0;
+    for(unsigned row=2;row<18;row++)data_rows+=tile_contains(c,row,"DTE");
+    assert(data_rows>0);screenshot_at(video,"build/v32-live/trace-data.ppm");
+    printf("Live data trace screen redraw %u frames; %u DTE rows visible.\n",redraw,data_rows);key(c,0x40);assert(rd(c,44)>0);
+    key(c,4);assert(rd(c,42)==0);
+    /* Re-align host after the UI-only controls. */
+    compare_hold(c,&hold);
     unsigned before=rd(c,13),crc=rd(c,14);
-    key(c,0x10);for(unsigned i=0;i<120;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
+    key(c,0x10);for(unsigned i=0;i<180;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
     assert(rd(c,21)==V32_ALT&&rd(c,13)>before&&rd(c,14)!=crc);
-    advance(&hold,rd(c,22));v32_live_set_pattern(&hold,V32_ALT);compare_hold(c,&hold);
-    key(c,0x10);for(unsigned i=0;i<120;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
+    advance(&hold,rd(c,22));v32_live_set_pattern(&hold,V32_ALT);compare_hold(c,&hold);assert_latest_dte(&hold,0x55);
+    key(c,0x10);for(unsigned i=0;i<180;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
     assert(rd(c,21)==V32_FLAGS&&rd(c,2)==REF_DATA&&rd(c,9)==0);
-    advance(&hold,rd(c,22));v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);
+    advance(&hold,rd(c,22));v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);assert_latest_dte(&hold,0x7e);
     printf("HOLD: %u / %u transmitted data symbols, pattern %u, %u deadline misses, worst %.2f%%; live pattern-change sample CRCs exact\n",rd(c,13),rd(c,17),rd(c,21),rd(c,9),100.0*rd(c,8)/8192);
     assert(rd(c,8)<8192);screenshot(video);key(c,2);assert(rd(c,2)==REF_READY);
     /* Real input interruption: two V.8 failures, then late AC and S
@@ -174,9 +241,47 @@ int main(int argc,char **argv){
         c->runFrame(c);blip_clear(l);blip_clear(r);
     }
     assert(rd(c,2)==REF_DATA&&rd(c,13)>=1024&&rd(c,17)>=1024&&rd(c,23)==0x1ff&&rd(c,9)==0);
-    v32_live_start(&hold,1);v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);
+    v32_live_start(&hold,1);v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);assert_latest_dte(&hold,0x7e);
     puts("Unmuted fresh redial after all four failures: live data, host CRC exact, no reboot.");
-    key(c,2);key(c,4);assert(rd(c,1)==0);
+    key(c,2);
+    /* Every menu loop generates live, non-silent waveforms continuously;
+     * only actual decoders create RX events. */
+    for(unsigned m=V32_LOOP_CI;m<V32_MODES;m++){
+        menu_pick(c,m);
+        if(m==V32_LOOP_CI)screenshot_at(video,"build/v32-live/menu.ppm");
+        key(c,1);assert(rd(c,1)==m&&rd(c,42)==0);
+        for(unsigned i=0;i<(m==V32_LOOP_CI?1000:150);i++){
+            if(m==V32_LOOP_CI&&i==200)c->setKeys(c,4);
+            if(m==V32_LOOP_CI&&i==201)c->setKeys(c,0);
+            c->runFrame(c);blip_clear(l);blip_clear(r);
+        }
+        if(m==V32_LOOP_CI){assert(rd(c,37)>256&&rd(c,39)==256&&rd(c,42)==1);key(c,4);}
+        assert(rd(c,2)==(m==V32_LOOP_DATA?REF_DATA:REF_TRAIN)&&rd(c,9)==0);
+        if(m>=V32_LOOP_AC&&m<V32_LOOP_B1)assert(rd(c,11)>1000&&rd(c,15)>1000);
+        if(m>=V32_LOOP_B1)assert(rd(c,13)>1000&&rd(c,17)>1000);
+        if(m==V32_LOOP_MENU)assert(rd(c,33)>2&&rd(c,34)>2);
+        if(m==V32_LOOP_CI)assert(rd(c,23)&1);
+        if(m==V32_LOOP_CJ)assert(rd(c,23)&8);
+        if(m==V32_LOOP_ANS)assert(rd(c,23)&16);
+        if(m==V32_LOOP_AC)assert((rd(c,23)&96)==96);
+        if(m==V32_LOOP_S||m==V32_LOOP_SBAR)assert((rd(c,23)&384)==384);
+        if(m>=V32_LOOP_TRN)assert((rd(c,23)&15)==0);
+        v32_live_start(&hold,m);v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);
+        printf("Protocol loop %u: %u frames, trace %u events, peak %.2f%%, no audio misses.\n",m,rd(c,3),rd(c,37),100.0*rd(c,8)/8192);
+        key(c,2);
+    }
+    /* Actual line RX mute can't manufacture logged bytes. */
+    menu_pick(c,V32_LOOP_MENU);
+    c->setKeys(c,1|0x200);c->runFrame(c);c->setKeys(c,0x200);
+    for(unsigned i=0;i<100;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
+    assert(rd(c,33)==0&&rd(c,34)>2);
+    unsigned base=rd(c,41),entries=rd(c,39),head=rd(c,40),received=0;
+    for(unsigned i=0;i<entries;i++){
+        unsigned flags=c->busRead32(c,base+16*((head-entries+i)&255)+4);
+        if((flags>>8&255)==TRACE_RX){assert((flags&255)==0&&(flags>>16&255)==TRACE_JM);received++;}
+    }
+    assert(received&&rd(c,9)==0);c->setKeys(c,0);key(c,2);
+    puts("All 12 menu loops and muted trace controls passed.");
     /* Separate source-pattern checks through independent lane initialization. */
     uint32_t crc_by_pat[3];
     for(unsigned pattern=0;pattern<3;pattern++){

@@ -26,14 +26,40 @@ void v32_lane_start(v32_lane_t *s,unsigned role){
     s->phase=0x53333333u; /* 117 degrees; arbitrary absolute carrier phase */
     s->train_crc=s->data_crc=FNV;
     s->role=role;s->ev=s->pos=s->train_count=s->data_count=s->diff=s->conv=s->baud=0;
-    s->stream=s->pattern=s->acq_gate=s->acquired=s->sync_seen=0;s->prbs=0x7fff;
+    s->stream=s->pattern=s->acq_gate=s->acquired=s->sync_seen=s->test=s->trace_ready=s->train_trace_ready=s->control_ready=0;s->prbs=0x7fff;
     for(unsigned i=0;i<9;i++)s->i[i]=s->q[i]=0;
+}
+static void control_trace(v32_lane_t *s,unsigned p,unsigned shift,unsigned pair,unsigned kind){
+    if(p%4800>=8)return;
+    if(!shift)s->control_word=0;
+    s->control_word|=pair<<shift;
+    if(shift==14){s->control_ready=1;s->control_kind=kind;}
 }
 unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
     const event_t *events=s->role?answer:caller;
     unsigned n=s->role?sizeof answer/sizeof*answer:sizeof caller/sizeof*caller;
     unsigned k=255;const int8_t *map=v32_map_4800;
-    if(s->ev<n){
+    unsigned before=s->train_count,at=s->test?before:s->pos;
+    if(!s->test&&s->ev<n&&events[s->ev].kind==COND){if(at>=272)at-=272;else if(at>=256)at-=256;}
+    if(s->test>=V32_LOOP_AC&&s->test<=V32_LOOP_E){
+        unsigned p=s->train_count;
+        switch(s->test){
+        case V32_LOOP_AC:k=s->role?(p&1?3:0):((p/160)&1?3:0);break;
+        case V32_LOOP_S:k=p&1?2:0;break;
+        case V32_LOOP_SBAR:k=p&1?1:3;break;
+        case V32_LOOP_TRN:{
+            unsigned b0=scramble(s,1),b1=scramble(s,1);k=b0|(b1<<1);s->diff=k;break;
+        }
+        case V32_LOOP_R:case V32_LOOP_E:{
+            unsigned word=s->test==V32_LOOP_E?0x999f:s->role?0x9990:0x9ff0,shift=(p&7)*2;
+            unsigned pair=(word>>shift)&3;
+            control_trace(s,p,shift,pair,s->test==V32_LOOP_E?TRACE_E:TRACE_R);
+            unsigned b0=scramble(s,pair&1),b1=scramble(s,pair>>1);
+            k=s->diff=diff4[s->diff][b0|(b1<<1)];break;
+        }
+        }
+        s->train_count++;s->train_crc=(s->train_crc^k)*16777619u;
+    }else if(!s->test&&s->ev<n){
         event_t e=events[s->ev];unsigned p=s->pos;
         switch(e.kind){
         case A:k=0;break;case C:k=3;break;case AC:k=p&1?3:0;break;case CA:k=p&1?0:3;break;
@@ -49,7 +75,9 @@ unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
         case R:case R3:case E:{
             unsigned word=e.kind==R?0x9ff0:e.kind==R3?0x9990:0x999f;
             unsigned shift=(p&7)*2;
-            unsigned b0=scramble(s,(word>>shift)&1),b1=scramble(s,(word>>(shift+1))&1);
+            unsigned pair=(word>>shift)&3;
+            control_trace(s,p,shift,pair,e.kind==E?TRACE_E:TRACE_R);
+            unsigned b0=scramble(s,pair&1),b1=scramble(s,pair>>1);
             k=s->diff=diff4[s->diff][b0|(b1<<1)];
             break;}
         default:break;
@@ -63,25 +91,44 @@ unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
             if(!(s->acq_gate&&s->ev==2&&!s->acquired))s->ev++;
         }
     }else if((!s->acq_gate||s->sync_seen)&&(s->stream||s->data_count<V32_DATA_SYMBOLS)){
-        unsigned p=s->data_count,q=0;
+        unsigned p=s->data_count,q=0,raw=0;
         for(unsigned i=0;i<6;i++){
             unsigned b=1;
-            if(p>=128){
-                unsigned j=(p-128)*6+i;
+            if((p>=128||s->test==V32_LOOP_DATA)&&s->test!=V32_LOOP_B1){
+                unsigned j=(p-(s->test==V32_LOOP_DATA?0:128))*6+i;
                 if(s->role||(s->stream&&s->pattern==V32_FLAGS))b=(0x7e>>(j&7))&1;
                 else if(s->stream){
-                    if(s->pattern==V32_ALT)b=j&1;
+                    if(s->pattern==V32_ALT)b=(j&1)^1;
                     else {
                         b=(s->prbs>>14)&1;
                         s->prbs=((s->prbs<<1)|(((s->prbs>>14)^(s->prbs>>13))&1))&0x7fff;
                     }
                 }else b=(v32_caller_bits[j>>3]>>(j&7))&1;
             }
-            q|=scramble(s,b)<<i;
+            raw|=b<<i;q|=scramble(s,b)<<i;
         }
         s->diff=(s->diff+(q&3))&3;s->conv=trellis[s->conv][s->diff];
         k=((q<<1)&0x78)|(s->diff<<1)|(s->conv>>2);
         map=v32_map_14400;s->data_count++;s->data_crc=(s->data_crc^k)*16777619u;
+        /* Bounded diagnostic snapshots, 8 actual TX symbols (48 DTE bits)
+         * every 4800 symbols. These are not received or decoded data. */
+        unsigned b1=s->test==V32_LOOP_B1||(!s->test&&p<128);
+        unsigned base=s->test||b1?0:128;
+        if(p>=base){
+            unsigned j=(p-base)%4800;
+            if(j<8){
+                if(!j)for(unsigned x=0;x<6;x++)s->trace_dte[x]=0;
+                unsigned shift=(j*6)&7,byte=(j*6)>>3;
+                s->trace_dte[byte]|=(uint8_t)(raw<<shift);
+                if(shift>2)s->trace_dte[byte+1]|=(uint8_t)(raw>>(8-shift));
+                s->trace_qam[j]=(uint8_t)k;
+                if(j==7){s->trace_ready=1;s->trace_kind=b1?TRACE_B1:TRACE_DTE;}
+            }
+        }
+    }
+    if(s->train_count!=before){
+        unsigned j=at%4800;
+        if(j<8){s->trace_train[j]=(uint8_t)k;if(j==7)s->train_trace_ready=1;}
     }
     *re=k==255?0:map[k*2];*im=k==255?0:map[k*2+1];return k;
 }
@@ -121,13 +168,69 @@ static unsigned framed(unsigned bit,const uint8_t *bytes,unsigned n){
     unsigned slot=bit%10;if(!slot)return 0;if(slot==9)return 1;
     return (bytes[bit/10]>>(slot-1))&1;
 }
+#if defined(__arm__) && !defined(__APPLE__)
+static v32_trace_event_t trace_buffer[V32_TRACE_CAP] __attribute__((section(".ewram")));
+#endif
+static void trace_add(v32_live_t *s,unsigned lane,unsigned dir,unsigned kind,const uint8_t *bytes,unsigned n){
+    v32_trace_event_t *e=&s->trace[s->trace_head];
+    e->stamp=s->t;e->lane=lane;e->dir=dir;e->kind=kind;e->n=n;
+    uint32_t h=s->trace_crc;
+    h=(h^s->t)*16777619u;h=(h^(lane|(dir<<8)|(kind<<16)|(n<<24)))*16777619u;
+    for(unsigned i=0;i<8;i++){e->bytes[i]=i<n?bytes[i]:0;if(i<n)h=(h^bytes[i])*16777619u;}
+    s->trace_crc=h;s->trace_head=(s->trace_head+1)&(V32_TRACE_CAP-1);
+    if(s->trace_count<V32_TRACE_CAP)s->trace_count++;
+    s->trace_total++;
+}
+const v32_trace_event_t *v32_trace_get(const v32_live_t *s,unsigned index){
+    if(index>=s->trace_count)return 0;
+    return &s->trace[(s->trace_head-s->trace_count+index)&(V32_TRACE_CAP-1)];
+}
+/* Reassemble actual emitted V.21 bits into complete TX frame payloads.
+ * No source bytes are copied into the receive side of the trace. */
+__attribute__((noinline)) static unsigned mod30(unsigned n){return n%30;}
+__attribute__((noinline)) static unsigned mod70(unsigned n){return n%70;}
+static void tx_note(v32_live_t *s,unsigned lane,unsigned phase,unsigned ord,unsigned bit){
+    v32_tx_trace_t *q=&s->tx_trace[lane];
+    if(q->phase==phase&&q->ordinal==ord)return;
+    if(q->phase==V32_CI||q->phase==V32_CJ||q->phase==V32_MENU){
+        unsigned end=q->phase==V32_MENU?69:29;
+        if(q->slot==end){
+            unsigned kind=q->phase==V32_CI?TRACE_CI:q->phase==V32_CJ?TRACE_CJ:lane?TRACE_JM:TRACE_CM;
+            trace_add(s,lane,TRACE_TX,kind,q->payload,q->phase==V32_MENU?6:q->phase==V32_CI?2:3);
+        }
+    }
+    q->phase=phase;q->ordinal=ord;
+    q->slot=phase==V32_MENU?mod70(ord):mod30(ord);
+    if(phase!=V32_CI&&phase!=V32_CJ&&phase!=V32_MENU)return;
+    unsigned pre=phase==V32_CJ?0:10;
+    if(q->slot<pre)return;
+    unsigned at=q->slot-pre,pos=at%10,idx=at/10;
+    if(!pos)q->byte=0;
+    else if(pos<9)q->byte|=bit<<(pos-1);
+    else q->payload[idx]=(uint8_t)q->byte;
+}
+static void rx_push_trace(v32_live_t *s,unsigned lane,v21_rx_t *r,int8_t x){
+    unsigned count=r->byte_count,cj=r->cj;
+    v21_rx_push(r,x);
+    if(r->byte_count!=count){
+        unsigned n=r->byte_count-count;
+        trace_add(s,lane,TRACE_RX,n==2?TRACE_CI:lane?TRACE_CM:TRACE_JM,r->frame,n);
+    }
+    if(r->cj!=cj){
+        uint8_t bytes[3]={0,0,0};
+        for(unsigned i=0;i<3;i++)for(unsigned j=0;j<8;j++)
+            bytes[i]|=((r->shift>>(28-i*10-j))&1)<<j;
+        trace_add(s,lane,TRACE_RX,TRACE_CJ,bytes,3);
+    }
+}
+static void trace_det(v32_live_t *s,unsigned lane,unsigned kind){trace_add(s,lane,TRACE_DET,kind,0,0);}
 static int8_t v8(v32_live_t *s,unsigned role,unsigned t){
     static const uint8_t ci[]={0x00,0xc1},menu[]={0xe0,0xc1,0x05,0x13,0x10,0x2a};
-    unsigned bit=0,start=0,active=0;
+    unsigned bit=0,start=0,active=0,phase=V32_IDLE,ord=0;
     if(!role){
-        if(t>=7840&&t<11040){start=7840;bit=framed(((t-start)*3/80)%30,ci,2);active=1;}
-        else if(t>=20160&&t<31360){start=20160;bit=framed(((t-start)*3/80)%70,menu,6);active=1;}
-        else if(t>=31360&&t<32160){unsigned b=(t-31360)*3/80;start=20160;bit=b%10==9;active=1;}
+        if(t>=7840&&t<11040){start=7840;ord=(t-start)*3/80;bit=framed(ord%30,ci,2);phase=V32_CI;active=1;}
+        else if(t>=20160&&t<31360){start=20160;ord=(t-start)*3/80;bit=framed(ord%70,menu,6);phase=V32_MENU;active=1;}
+        else if(t>=31360&&t<32160){ord=(t-31360)*3/80;start=20160;bit=ord%10==9;phase=V32_CJ;active=1;}
     }else{
         if(t>=7680&&t<24480){
             uint32_t dt=t-7680;
@@ -135,9 +238,10 @@ static int8_t v8(v32_live_t *s,unsigned role,unsigned t){
             int32_t am=(sine256[(dt*STEP8(15))>>24]>>3)+16384;
             return clip((sine256[p]*am)>>23);
         }
-        if(t>=25080&&t<V8_ANSWER_END){start=25080;bit=framed(((t-start)*3/80)%70,menu,6);active=1;}
+        if(t>=25080&&t<V8_ANSWER_END){start=25080;ord=(t-start)*3/80;bit=framed(ord%70,menu,6);phase=V32_MENU;active=1;}
     }
-    if(!active){s->v8phase[role]=0;return 0;}
+    if(!active){s->v8phase[role]=0;tx_note(s,role,V32_IDLE,0,0);return 0;}
+    tx_note(s,role,phase,ord,bit);
     unsigned ix=s->v8phase[role]>>24;
     s->v8phase[role]+=role?(bit?STEP8(1650):STEP8(1850)):(bit?STEP8(980):STEP8(1180));
     return (int8_t)(sine256[ix]>>9);
@@ -200,17 +304,19 @@ static unsigned hold_phase(const v32_live_t *s,unsigned role,unsigned t){
 }
 static int8_t hold_v8(v32_live_t *s,unsigned role,unsigned t){
     static const uint8_t ci[]={0x00,0xc1},menu[]={0xe0,0xc1,0x05,0x13,0x10,0x2a};
-    unsigned phase=hold_phase(s,role,t),bit;
+    unsigned phase=hold_phase(s,role,t),bit,ord;
     if(phase==V32_CI&&role){
+        tx_note(s,role,V32_IDLE,0,0);
         uint32_t dt=t-s->ans_start;
         unsigned p=(dt*STEP8(2100)+(dt/3600%2?0x80000000u:0))>>24;
         int32_t am=(sine256[(dt*STEP8(15))>>24]>>3)+16384;
         return clip((sine256[p]*am)>>23);
     }
-    if(phase==V32_CI)bit=framed(((t-CI_START)*3/80)%30,ci,2);
-    else if(phase==V32_MENU)bit=framed(((t-(role?s->jm_start:s->cm_start))*3/80)%70,menu,6);
-    else if(phase==V32_CJ)bit=((t-s->cm_end)*3/80)%10==9;
-    else{s->v8phase[role]=0;return 0;}
+    if(phase==V32_CI){ord=(t-CI_START)*3/80;bit=framed(ord%30,ci,2);}
+    else if(phase==V32_MENU){ord=(t-(role?s->jm_start:s->cm_start))*3/80;bit=framed(ord%70,menu,6);}
+    else if(phase==V32_CJ){ord=(t-s->cm_end)*3/80;bit=ord%10==9;}
+    else{s->v8phase[role]=0;tx_note(s,role,V32_IDLE,0,0);return 0;}
+    tx_note(s,role,phase,ord,bit);
     unsigned ix=s->v8phase[role]>>24;
     s->v8phase[role]+=role?(bit?STEP8(1650):STEP8(1850)):(bit?STEP8(980):STEP8(1180));
     return (int8_t)(sine256[ix]>>9);
@@ -218,11 +324,12 @@ static int8_t hold_v8(v32_live_t *s,unsigned role,unsigned t){
 static void hold_receive(v32_live_t *s,unsigned t){
     int8_t x=s->mute&1?0:s->x,y=s->mute&2?0:s->y;
     if(!s->v8_result){
-        v21_rx_push(&s->rx_low,x);v21_rx_push(&s->rx_high,y);
+        rx_push_trace(s,1,&s->rx_low,x);rx_push_trace(s,0,&s->rx_high,y);
         if(s->cm_start==NEVER)answer_tone_push(&s->tone,y);
         if(s->ans_start==NEVER&&s->rx_low.ci&&s->rx_low.last_ci==0xc1)
             s->ans_start=t+160;
         if(s->cm_start==NEVER&&s->tone.detected){
+            trace_det(s,0,TRACE_ANS);
             s->ci_end=frame_end(t,CI_START,2400);
             s->cm_start=t+15200;
             if(s->ci_end+240>s->cm_start)s->cm_start=s->ci_end+240;
@@ -242,17 +349,17 @@ static void hold_receive(v32_live_t *s,unsigned t){
     }else if(!s->acq_result){
         if(t>=s->training_start[1]&&!s->ac[0].detected){
             v32_acq_push(&s->ac[0],y);
-            if(s->ac[0].detected)s->training_start[0]=t+400;
+            if(s->ac[0].detected){s->training_start[0]=t+400;trace_det(s,0,TRACE_AC);}
         }
         if(t>=s->training_start[0]&&!s->ac[1].detected){
             v32_acq_push(&s->ac[1],x);
-            if(s->ac[1].detected){s->lane[0].acquired=s->lane[1].acquired=1;s->acq_result=1;}
+            if(s->ac[1].detected){trace_det(s,1,TRACE_A);s->lane[0].acquired=s->lane[1].acquired=1;s->acq_result=1;}
         }
     }else if(!s->sync_result){
         /* The two independent S detectors listen to the actual line samples.
          * Both must see synchronization before B1/data can begin. */
-        if(!s->sync[0].detected)v32_acq_push(&s->sync[0],y);
-        if(!s->sync[1].detected)v32_acq_push(&s->sync[1],x);
+        if(!s->sync[0].detected){v32_acq_push(&s->sync[0],y);if(s->sync[0].detected)trace_det(s,0,TRACE_S);}
+        if(!s->sync[1].detected){v32_acq_push(&s->sync[1],x);if(s->sync[1].detected)trace_det(s,1,TRACE_S);}
         if(s->sync[0].detected&&s->sync[1].detected){
             s->lane[0].sync_seen=s->lane[1].sync_seen=1;s->sync_result=1;
         }
@@ -264,13 +371,54 @@ static void hold_receive(v32_live_t *s,unsigned t){
         s->stage=REF_END;
     }
 }
+static int8_t loop_v8(v32_live_t *s,unsigned lane,unsigned t){
+    static const uint8_t ci[]={0x00,0xc1},menu[]={0xe0,0xc1,0x05,0x13,0x10,0x2a};
+    unsigned ord=t*3/80,bit=0,phase=V32_IDLE;
+    if(s->mode==V32_LOOP_ANS&&lane){
+        unsigned p=(t*STEP8(2100)+(t/3600%2?0x80000000u:0))>>24;
+        int32_t am=(sine256[(t*STEP8(15))>>24]>>3)+16384;
+        return clip((sine256[p]*am)>>23);
+    }
+    if(s->mode==V32_LOOP_CI&&!lane){phase=V32_CI;bit=framed(ord%30,ci,2);}
+    if(s->mode==V32_LOOP_MENU){phase=V32_MENU;bit=framed(ord%70,menu,6);}
+    if(s->mode==V32_LOOP_CJ&&!lane){phase=V32_CJ;bit=ord%10==9;}
+    if(phase==V32_IDLE)return 0;
+    tx_note(s,lane,phase,ord,bit);
+    unsigned ix=s->v8phase[lane]>>24;
+    s->v8phase[lane]+=lane?(bit?STEP8(1650):STEP8(1850)):(bit?STEP8(980):STEP8(1180));
+    return (int8_t)(sine256[ix]>>9);
+}
+static void loop_receive(v32_live_t *s){
+    int8_t x=s->mute&1?0:s->x,y=s->mute&2?0:s->y;
+    switch(s->mode){
+    case V32_LOOP_CI:case V32_LOOP_MENU:case V32_LOOP_CJ:
+        rx_push_trace(s,1,&s->rx_low,x);rx_push_trace(s,0,&s->rx_high,y);break;
+    case V32_LOOP_ANS:
+        if(!s->tone.detected){answer_tone_push(&s->tone,y);if(s->tone.detected)trace_det(s,0,TRACE_ANS);}break;
+    case V32_LOOP_AC:
+        if(!s->ac[0].detected){v32_acq_push(&s->ac[0],y);if(s->ac[0].detected)trace_det(s,0,TRACE_AC);}
+        if(!s->ac[1].detected){v32_acq_push(&s->ac[1],x);if(s->ac[1].detected)trace_det(s,1,TRACE_A);}
+        break;
+    case V32_LOOP_S:case V32_LOOP_SBAR:
+        if(!s->sync[0].detected){v32_acq_push(&s->sync[0],y);if(s->sync[0].detected)trace_det(s,0,TRACE_S);}
+        if(!s->sync[1].detected){v32_acq_push(&s->sync[1],x);if(s->sync[1].detected)trace_det(s,1,TRACE_S);}
+        break;
+    default:break; /* No R/E, TRN or 128-QAM data decoder yet. */
+    }
+}
 void v32_live_start(v32_live_t *s,unsigned mode){
-    s->mode=mode;s->stage=REF_DIAL;s->t=0;s->crc=FNV;s->source_crc=FNV;s->source_count=0;
+    s->mode=mode;s->stage=mode>=V32_LOOP_CI?(mode==V32_LOOP_DATA?REF_DATA:REF_TRAIN):REF_DIAL;s->t=0;s->crc=FNV;s->source_crc=FNV;s->source_count=0;
     s->frac=128;s->source_time=0;s->v8phase[0]=s->v8phase[1]=0;s->x=s->y=0;
     v32_lane_start(&s->lane[0],0);v32_lane_start(&s->lane[1],1);
     s->lane[0].stream=s->lane[1].stream=!!mode;
-    s->lane[0].acq_gate=s->lane[1].acq_gate=!!mode;
+    s->lane[0].acq_gate=s->lane[1].acq_gate=mode==V32_HOLD;
+    for(unsigned i=0;i<2;i++)s->lane[i].test=mode>=V32_LOOP_AC?mode:0;
     s->v8_result=s->acq_result=s->sync_result=s->mute=0;
+    #if defined(__arm__) && !defined(__APPLE__)
+    s->trace=trace_buffer;
+#endif
+    s->trace_head=s->trace_count=s->trace_total=0;s->trace_crc=FNV;
+    for(unsigned i=0;i<2;i++){s->tx_trace[i].phase=V32_IDLE;s->tx_trace[i].ordinal=0;s->tx_trace[i].slot=0;}
     s->ci_end=s->ans_start=s->ans_end=s->cm_start=s->cm_end=s->cj_end=s->jm_start=s->jm_end=NEVER;
     s->training_start[0]=s->training_start[1]=NEVER;
     v21_rx_init_profile(&s->rx_low,0,8000,6);v21_rx_init_profile(&s->rx_high,1,8000,6);
@@ -279,13 +427,17 @@ void v32_live_start(v32_live_t *s,unsigned mode){
 }
 void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
     *a=*b=0;if(s->stage==REF_READY||s->stage==REF_END)return;
-    if(s->t<REF_PREFIX){*a=dial(s->t);}
+    if(s->mode<V32_LOOP_CI&&s->t<REF_PREFIX){*a=dial(s->t);}
     else {
         if(s->frac>=128){
             s->frac-=128;
             unsigned t=s->source_time++;
             if(!s->mode&&t>=SOURCE_END){s->stage=REF_END;return;}
-            if(s->mode){
+            if(s->mode>=V32_LOOP_CI){
+                s->x=s->mode<V32_LOOP_AC?loop_v8(s,0,t):v32_lane_sample(&s->lane[0]);
+                s->y=s->mode<V32_LOOP_AC?loop_v8(s,1,t):v32_lane_sample(&s->lane[1]);
+                loop_receive(s);
+            }else if(s->mode==V32_HOLD){
                 s->x=t<s->training_start[0]?hold_v8(s,0,t):v32_lane_sample(&s->lane[0]);
                 s->y=t<s->training_start[1]?hold_v8(s,1,t):v32_lane_sample(&s->lane[1]);
                 if(!s->sync_result)hold_receive(s,t);
@@ -294,10 +446,25 @@ void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
                 s->x=t<START_CALL?v8(s,0,t):v32_lane_sample(&s->lane[0]);
                 s->y=t<START_ANS?v8(s,1,t):v32_lane_sample(&s->lane[1]);
             }
+            for(unsigned lane=0;lane<2;lane++){
+                v32_lane_t *l=&s->lane[lane];
+                if(l->trace_ready){
+                    trace_add(s,lane,TRACE_TX,l->trace_kind,l->trace_dte,6);
+                    trace_add(s,lane,TRACE_TX,TRACE_QAM,l->trace_qam,8);l->trace_ready=0;
+                }
+                if(l->train_trace_ready){
+                    trace_add(s,lane,TRACE_TX,TRACE_TSYM,l->trace_train,8);l->train_trace_ready=0;
+                }
+                if(l->control_ready){
+                    uint8_t word[2]={(uint8_t)l->control_word,(uint8_t)(l->control_word>>8)};
+                    trace_add(s,lane,TRACE_TX,l->control_kind,word,2);l->control_ready=0;
+                }
+            }
             s->source_count++;
             s->source_crc=(s->source_crc^(uint8_t)s->x)*16777619u;
             s->source_crc=(s->source_crc^(uint8_t)s->y)*16777619u;
-            if(!s->mode&&s->lane[0].data_count==V32_DATA_SYMBOLS&&s->lane[1].data_count==V32_DATA_SYMBOLS)s->stage=REF_RELEASE;
+            if(s->mode>=V32_LOOP_CI)s->stage=s->mode==V32_LOOP_DATA?REF_DATA:REF_TRAIN;
+            else if(!s->mode&&s->lane[0].data_count==V32_DATA_SYMBOLS&&s->lane[1].data_count==V32_DATA_SYMBOLS)s->stage=REF_RELEASE;
             else if(s->lane[0].data_count>=128&&s->lane[1].data_count>=128)s->stage=REF_DATA;
             else s->stage=REF_TRAIN;
         }
@@ -311,6 +478,20 @@ void v32_live_set_pattern(v32_live_t *s,unsigned pattern){
 }
 unsigned v32_live_phase(const v32_live_t *s,unsigned role){
     if(s->stage==REF_READY||s->stage==REF_END)return V32_IDLE;
+    if(s->mode>=V32_LOOP_CI){
+        switch(s->mode){
+        case V32_LOOP_CI:return role?V32_IDLE:V32_CI;
+        case V32_LOOP_ANS:return role?V32_CI:V32_IDLE;
+        case V32_LOOP_MENU:return V32_MENU;
+        case V32_LOOP_CJ:return role?V32_IDLE:V32_CJ;
+        case V32_LOOP_AC:return V32_AC;
+        case V32_LOOP_S:case V32_LOOP_SBAR:return V32_SYNC;
+        case V32_LOOP_TRN:return V32_TRN;
+        case V32_LOOP_R:case V32_LOOP_E:return V32_RATE;
+        case V32_LOOP_B1:return V32_B1;
+        default:return V32_DATA;
+        }
+    }
     if(s->stage==REF_DIAL)return role?V32_IDLE:V32_DIAL;
     unsigned t=s->source_time;
     if(s->mode){
