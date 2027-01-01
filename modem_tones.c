@@ -84,8 +84,8 @@ static int wave(uint32_t *phase, uint32_t step)
 }
 static void reset_shaper(modem_tones_t *s)
 {
-    s->symbol_phase=RATE;s->history_pos=0;s->symbol_index=0;
-    for(unsigned i=0;i<21;i++) s->hist_i[i]=s->hist_q[i]=0;
+    s->symbol_phase=RATE;s->symbol_index=0;
+    for(unsigned i=0;i<21;i++) s->hist.word[i]=0;
 }
 static unsigned is_info(unsigned stage)
 {
@@ -174,33 +174,42 @@ static unsigned gpc(modem_tones_t *s,unsigned bit)
     s->scrambler=((s->scrambler<<1)|b)&0x7fffff;
     return b;
 }
-static uint8_t next_mp_bit(modem_tones_t *s)
+/* The chronological six-bit group is LSB-first. GPC feedback taps
+ * 23 and 18 are sufficiently far back that all six can be computed
+ * in parallel from the old register. */
+const uint8_t baud_reverse6[64]={0,32,16,48,8,40,24,56,4,36,20,52,12,44,28,60,2,34,18,50,10,42,26,58,6,38,22,54,14,46,30,62,1,33,17,49,9,41,25,57,5,37,21,53,13,45,29,61,3,35,19,51,11,43,27,59,7,39,23,55,15,47,31,63};
+static unsigned gpc6(modem_tones_t *s,unsigned bits)
 {
-    unsigned b=s->stage==MP?MP_BITS[s->msg_pos]:MPA_BITS[s->msg_pos];
-    if(++s->msg_pos==MP_BITS_N)s->msg_pos=0;
+    unsigned reg=s->scrambler;
+    unsigned b=bits^baud_reverse6[((reg>>17)^(reg>>12))&63];
+    s->scrambler=((reg<<6)|baud_reverse6[b])&0x7fffff;
     return b;
 }
-static unsigned mapper_bit(modem_tones_t *s)
+_Static_assert(MP_BITS_N%6==0 && MPA_BITS_N==MP_BITS_N,"MP must use complete six-bit groups");
+static unsigned mapper_group(modem_tones_t *s)
 {
-    if(s->stage==MP||s->stage==MPA)return next_mp_bit(s);
-    if(s->stage==ED)return 0;
-    if(s->stage==DATA) {
-        unsigned bit=(0x7e>>(s->flag_pos&7))&1u;s->flag_pos++;return bit;
+    if(s->stage==MP||s->stage==MPA){
+        /* Both messages have an integral number of six-bit groups. */
+        const uint8_t *p=(s->stage==MP?MP_BITS:MPA_BITS)+s->msg_pos;
+        unsigned b=p[0]|p[1]<<1|p[2]<<2|p[3]<<3|p[4]<<4|p[5]<<5;
+        s->msg_pos+=6;if(s->msg_pos==MP_BITS_N)s->msg_pos=0;
+        return b;
     }
-    return 1;
+    if(s->stage==DATA){
+        unsigned b=(0x7e7e>>(s->flag_pos&7))&63;s->flag_pos+=6;
+        return b;
+    }
+    return s->stage==ED?0:63;
 }
 static void map_frame(modem_tones_t *s)
 {
-    unsigned k=s->stage==B1D||s->stage==DATA?6:1;
-    for(unsigned i=0;i<6;i++) {
-        s->sign^=gpc(s,mapper_bit(s));
-        s->dframe[i]=(uint8_t)(s->sign?128:0);
-    }
-    for(unsigned i=0;i<6;i++) {
-        unsigned label=0;
-        for(unsigned j=0;j<k;j++)label|=gpc(s,mapper_bit(s))<<j;
-        unsigned u=k==6?88-label:(label?72:88);
-        s->dframe[i]|=(uint8_t)(127-u);
+    unsigned diff=gpc6(s,mapper_group(s));
+    unsigned data=s->stage==B1D||s->stage==DATA;
+    unsigned labels=data?0:gpc6(s,mapper_group(s));
+    for(unsigned i=0;i<6;i++){
+        s->sign^=(diff>>i)&1;
+        unsigned u=data?88-gpc6(s,mapper_group(s)):((labels>>i)&1?72:88);
+        s->dframe[i]=(uint8_t)((s->sign?128:0)|(127-u));
     }
     s->dframe_pos=0;
 }
@@ -352,16 +361,32 @@ static int shaped_next(modem_tones_t *s)
         s->symbol_phase-=RATE;
         int16_t re,im;
         if(info)info_symbol(s,&re,&im);else upstream_symbol(s,&re,&im);
-        s->hist_i[s->history_pos]=re;s->hist_q[s->history_pos]=im;
-        if(++s->history_pos==n)s->history_pos=0;
+        /* Shift newest-first packed complex samples in groups of four.
+         * Both filter lengths are 1 modulo four, so no tail is needed. */
+#if defined(__arm__) && !defined(__APPLE__)
+        uint32_t *from=s->hist.word+n-1,*to=from+1;
+        unsigned groups=(n-1)>>2;
+        __asm__ volatile(
+            "1: ldmdb %[src]!, {r4-r7}\n"
+            "stmdb %[dst]!, {r4-r7}\n"
+            "subs %[groups], %[groups], #1\n"
+            "bne 1b"
+            : [src] "+&r"(from),[dst] "+&r"(to),[groups] "+&r"(groups)
+            : : "r4","r5","r6","r7","cc","memory");
+#else
+        for(unsigned j=n-1;j>0;--j)s->hist.word[j]=s->hist.word[j-1];
+#endif
+        s->hist.iq[0][0]=re;s->hist.iq[0][1]=im;
         s->symbol_index++;
     }
     unsigned phase=s->symbol_phase>>7;
     const int16_t *coeff=info?rrc_cc[phase]:rrc_primary[phase];
-    int32_t re=0,im=0;unsigned j=s->history_pos;
-    for(unsigned i=0;i<n;i++){
-        if(j==0)j=n;--j;
-        re+=s->hist_i[j]*coeff[i];im+=s->hist_q[j]*coeff[i];
+    int32_t re=0,im=0;
+    for(unsigned j=0;j<n;j+=3){
+        int k=coeff[j],k1=coeff[j+1],k2=coeff[j+2];
+        re+=s->hist.iq[j][0]*k;im+=s->hist.iq[j][1]*k;
+        re+=s->hist.iq[j+1][0]*k1;im+=s->hist.iq[j+1][1]*k1;
+        re+=s->hist.iq[j+2][0]*k2;im+=s->hist.iq[j+2][1]*k2;
     }
     s->symbol_phase+=info?600:3200;
     uint32_t p=s->phase;

@@ -51,7 +51,7 @@ static demo_t tones;
 #ifdef GBA_DUPLEX
 static unsigned meter_left,meter_right,meter_blocks,meter_cycles;
 static unsigned shown_left,shown_right,shown_cpu,shown_pct;
-static unsigned panel_pending;
+static unsigned panel_pending,receiver_pending;
 static unsigned name_stage[2],name_pos[2];
 
 #endif
@@ -182,30 +182,12 @@ static void phase4_panel(void)
     for(unsigned n=0;n<5;n++)PAL[143+n]=(DEBUG.p4_mask&(1u<<n))?LIT_R:DIM;
  }
 #endif
-static void panel_update(void)
+/* Keep receive telemetry and the level/CPU meters on separate audio
+ * blocks. This preserves the 32 Hz refresh without stacking their
+ * worst-case costs in the same 8192-cycle deadline. */
+__attribute__((noinline))
+static void receiver_panel_update(void)
 {
-    unsigned l=lane_group(&tones.caller),r=lane_group(&tones.answer);
-    for(unsigned i=0;i<7;i++){
-        PAL[LPHASE+i]=i==l?LIT_L:DIM;
-        PAL[RPHASE+i]=i==r?LIT_R:DIM;
-    }
-    for(unsigned i=0;i<12;i++){
-        PAL[LMETER+i]=i<shown_left?LIT_L:DIM;
-        PAL[RMETER+i]=i<shown_right?LIT_R:DIM;
-    }
-    for(unsigned i=0;i<20;i++)
-        PAL[CMETER+i]=i<shown_cpu?(i<15?LIT_L:LIT_R):DIM;
-    unsigned val=shown_pct,tens=0,hundreds=10;
-    if(val>=100){hundreds=1;val-=100;}
-    while(val>=10){tens++;val-=10;}
-    uint16_t lit=shown_pct>=75?LIT_R:LIT_L;
-    digit_set(CDIGITS,hundreds,lit);
-    digit_set(CDIGITS+7,tens||hundreds==1?tens:10,lit);
-    digit_set(CDIGITS+14,val,lit);
-    /* Red deadline indicator is separate from the load meter. */
-    unsigned miss=DEBUG.deadline_misses;
-    PAL[4]=miss?PAL[0]:LIT_L;
-    PAL[6]=miss?RGB(31,4,4):PAL[0];
     /* These indicators are driven solely by received FSK payload, not the script. */
     PAL[120]=tones.rx_low.ci?LIT_L:DIM; PAL[121]=tones.rx_low.cm?LIT_L:DIM;
     PAL[122]=tones.rx_high.jm?LIT_R:DIM; PAL[123]=tones.rx_low.cj?LIT_L:DIM;
@@ -240,7 +222,8 @@ static void panel_update(void)
     DEBUG.dil_good=tones.dil.good;DEBUG.dil_bad=tones.dil.bad;
     DEBUG.dil_exact=tones.dil.exact;DEBUG.dil_ambiguous=tones.dil.ambiguous;
     DEBUG.dil_range_crc=tones.dil.range_crc;DEBUG.dil_received=tones.dil.symbols;
-    if(tones.p4_active||DEBUG.p4_mask||DEBUG.p4_failed||DEBUG.ri_good)phase4_panel();
+    if((tones.p4_active&&(tones.p4.mask!=31||DEBUG.p4_mask!=31))||
+       (!tones.p4_active&&(DEBUG.p4_mask||DEBUG.p4_failed||DEBUG.ri_good)))phase4_panel();
     for(unsigned n=0;n<4;n++)PAL[133+n]=(tones.sync_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
     for(unsigned n=0;n<4;n++){
         if(tones.probe_mask&(1u<<n)){DEBUG.probe_energy[n]=tones.probes[n].signal;DEBUG.probe_notches[n]=tones.probes[n].notches;}
@@ -251,6 +234,31 @@ static void panel_update(void)
     PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||DEBUG.p4_failed)?RGB(31,3,3):RGB(31,23,8);
     PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||DEBUG.p4_failed)?RGB(31,3,3):PAL[0];
 #endif
+}
+static void panel_update(void)
+{
+    unsigned l=lane_group(&tones.caller),r=lane_group(&tones.answer);
+    for(unsigned i=0;i<7;i++){
+        PAL[LPHASE+i]=i==l?LIT_L:DIM;
+        PAL[RPHASE+i]=i==r?LIT_R:DIM;
+    }
+    for(unsigned i=0;i<12;i++){
+        PAL[LMETER+i]=i<shown_left?LIT_L:DIM;
+        PAL[RMETER+i]=i<shown_right?LIT_R:DIM;
+    }
+    for(unsigned i=0;i<20;i++)
+        PAL[CMETER+i]=i<shown_cpu?(i<15?LIT_L:LIT_R):DIM;
+    unsigned val=shown_pct,tens=0,hundreds=10;
+    if(val>=100){hundreds=1;val-=100;}
+    while(val>=10){tens++;val-=10;}
+    uint16_t lit=shown_pct>=75?LIT_R:LIT_L;
+    digit_set(CDIGITS,hundreds,lit);
+    digit_set(CDIGITS+7,tens||hundreds==1?tens:10,lit);
+    digit_set(CDIGITS+14,val,lit);
+    /* Red deadline indicator is separate from the load meter. */
+    unsigned miss=DEBUG.deadline_misses;
+    PAL[4]=miss?PAL[0]:LIT_L;
+    PAL[6]=miss?RGB(31,4,4):PAL[0];
     DEBUG.tx_left_stage=lane_stage(&tones.caller);DEBUG.tx_right_stage=lane_stage(&tones.answer);
     DEBUG.ui_updates++;DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;DEBUG.cpu_percent=shown_pct;
 }
@@ -373,7 +381,7 @@ static void reset(void)
     DEBUG.ui_updates=0;DEBUG.left_level=0;DEBUG.right_level=0;DEBUG.cpu_percent=0;
 #ifdef GBA_DUPLEX
     meter_left=meter_right=meter_blocks=meter_cycles=0;
-    shown_left=shown_right=shown_cpu=shown_pct=0;panel_pending=1;
+    shown_left=shown_right=shown_cpu=shown_pct=0;panel_pending=receiver_pending=1;
     name_stage[0]=name_stage[1]=STAGES+1;name_pos[0]=name_pos[1]=0;
 
 #endif
@@ -468,14 +476,16 @@ void gba_main(void)
             if(shown_cpu>20)shown_cpu=20;
             if(shown_pct>100)shown_pct=100;
             meter_left=meter_right=meter_blocks=meter_cycles=0;
-            panel_pending=1;
+            panel_pending=receiver_pending=1;
         }
         #ifdef GBA_NEGOTIATE
         if(panel_pending&&(uint16_t)(TM2D-began)<5500){panel_update();panel_pending=0;}
 #else
         if(panel_pending&&(uint16_t)(TM2D-began)<6144){panel_update();panel_pending=0;}
 #endif
-        else if((uint16_t)(TM2D-began)<5500)signal_update();
+        else if(receiver_pending&&(uint16_t)(TM2D-began)<5500){
+            receiver_panel_update();receiver_pending=0;
+        }else if((uint16_t)(TM2D-began)<5500)signal_update();
 #endif
         uint32_t elapsed=(uint16_t)(TM2D-began);
 #ifdef GBA_DUPLEX

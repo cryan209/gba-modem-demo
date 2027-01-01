@@ -74,8 +74,25 @@ __attribute__((noinline)) static void symbol(primary_rx_t *r,int re,int im){
  * tables bound each independent sum below 32768 at full scale. */
 __attribute__((noinline)) static uint32_t filter(const int8_t *x,const uint32_t *f){
     uint32_t a=0;
-    #pragma clang loop unroll_count(3)
+#if defined(__arm__) && !defined(__APPLE__)
+    /* Fetch three consecutive ROM coefficients with one LDM, and put
+     * the signed byte in Rs so ARM7 multiply terminates early. */
+    unsigned groups=11,tmp;
+    __asm__ volatile(
+        "1: ldmia %[f]!, {r4-r6}\n"
+        "ldrsb %[tmp], [%[x]], #1\n"
+        "mla %[a], r4, %[tmp], %[a]\n"
+        "ldrsb %[tmp], [%[x]], #1\n"
+        "mla %[a], r5, %[tmp], %[a]\n"
+        "ldrsb %[tmp], [%[x]], #1\n"
+        "mla %[a], r6, %[tmp], %[a]\n"
+        "subs %[groups], %[groups], #1\n"
+        "bne 1b"
+        : [f] "+&r"(f),[x] "+&r"(x),[a] "+&r"(a),[groups] "+&r"(groups),[tmp] "=&r"(tmp)
+        : : "r4","r5","r6","cc","memory");
+#else
     for(unsigned k=0;k<33;k++)a+=(uint32_t)(int32_t)x[k]*f[k];
+#endif
     return a;
 }
 void primary_rx_push(primary_rx_t *r,int sample)

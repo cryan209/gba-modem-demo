@@ -329,22 +329,30 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
 #ifdef GBA_NEGOTIATE
         if(s->t<=s->v8_end)negotiate(s,*left,*right);
         else if(s->v8_result==1){
-            if(s->info_mask!=15)receive_info(s,*left,*right);
-            if(!s->info_failed&&s->probe_index<4&&s->t>s->caller.e[7].start)receive_probe(s,*left,*right);
-            if(s->info_mask==15&&s->probe_index==4&&s->sync_index<2&&s->t>(s->sync_index?s->answer.e[7].start:s->caller.e[10].start))receive_sync(s,*left,*right);
-            if(!s->sync_failed&&s->sync_index==1&&s->primary_mask!=3&&s->t>s->caller.e[12].start)receive_primary(s,*left);
-            if(s->sync_index==2&&s->primary_mask==3&&s->down_index<4&&s->t>s->answer.e[9].start)receive_down(s,*right);
-            if(s->down_mask==7&&s->down_index==4){
-                const call_event_t *e=&s->answer.e[12];
-                if(s->t>e->start&&s->t<=e->end){
-                    dil_rx_push(&s->dil,(s->mute&2)?0:*right);
-                    if(s->t==e->end){
-                        if(s->dil.symbols==DIL_SAMPLES&&s->dil.good==DIL_TRAIN_N&&!s->dil.bad)s->down_mask|=8;
-                        else{s->down_failed=4;s->end=s->t;s->stage=DONE;}
+            /* Later receive states cannot revisit earlier stages in this
+             * call. Skip completed receivers instead of testing every
+             * previous phase on every audio sample. */
+            if(s->down_mask==15){
+                if((!s->p4_active||s->p4.mask!=31)&&s->p4_index<6&&s->t>s->answer.e[13].start)
+                    receive_p4(s,*right);
+            }else if(s->sync_index==2&&s->primary_mask==3){
+                if(s->down_index<4&&s->t>s->answer.e[9].start)receive_down(s,*right);
+                if(s->down_mask==7&&s->down_index==4){
+                    const call_event_t *e=&s->answer.e[12];
+                    if(s->t>e->start&&s->t<=e->end){
+                        dil_rx_push(&s->dil,(s->mute&2)?0:*right);
+                        if(s->t==e->end){
+                            if(s->dil.symbols==DIL_SAMPLES&&s->dil.good==DIL_TRAIN_N&&!s->dil.bad)s->down_mask|=8;
+                            else{s->down_failed=4;s->end=s->t;s->stage=DONE;}
+                        }
                     }
                 }
+            }else{
+                if(s->info_mask!=15)receive_info(s,*left,*right);
+                if(!s->info_failed&&s->probe_index<4&&s->t>s->caller.e[7].start)receive_probe(s,*left,*right);
+                if(s->info_mask==15&&s->probe_index==4&&s->sync_index<2&&s->t>(s->sync_index?s->answer.e[7].start:s->caller.e[10].start))receive_sync(s,*left,*right);
+                if(!s->sync_failed&&s->sync_index==1&&s->primary_mask!=3&&s->t>s->caller.e[12].start)receive_primary(s,*left);
             }
-            if(s->down_mask==15&&(!s->p4_active||s->p4.mask!=31)&&s->p4_index<6&&s->t>s->answer.e[13].start)receive_p4(s,*right);
         }
 #else
         if(s->stage<=CJ||s->stage==CI){

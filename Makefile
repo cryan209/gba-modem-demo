@@ -93,10 +93,13 @@ $(BUILD)/test_dil_rx: test_dil_rx.c dil_rx.c dil_rx.h dil_rx_tables.h $(FIXTURES
 	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_dil_rx.c dil_rx.c -o $@
 $(BUILD)/test_phase4_rx: test_phase4_rx.c phase4_rx.c phase4_rx.h | $(BUILD)
 	$(CC) -O2 -Wall -Wextra test_phase4_rx.c phase4_rx.c -o $@
-test-negotiation: $(BUILD)/test_phase4_rx $(BUILD)/test_dil_rx $(BUILD)/test_negotiation $(BUILD)/test_info_rx $(BUILD)/test_probe_rx $(BUILD)/test_sync_rx $(BUILD)/test_primary_rx $(BUILD)/test_pcm_train_rx
+$(BUILD)/test_packed_mapper: test_packed_mapper.c modem_tones.c modem_tones.h rrc_tables.h $(FIXTURES) | $(BUILD)
+	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_packed_mapper.c -o $@
+test-negotiation: $(BUILD)/test_packed_mapper $(BUILD)/test_phase4_rx $(BUILD)/test_dil_rx $(BUILD)/test_negotiation $(BUILD)/test_info_rx $(BUILD)/test_probe_rx $(BUILD)/test_sync_rx $(BUILD)/test_primary_rx $(BUILD)/test_pcm_train_rx
 	$(BUILD)/test_negotiation
 	$(BUILD)/test_dil_rx
 	$(BUILD)/test_phase4_rx
+	$(BUILD)/test_packed_mapper
 	$(BUILD)/test_info_rx
 	$(BUILD)/test_probe_rx
 	$(BUILD)/test_sync_rx

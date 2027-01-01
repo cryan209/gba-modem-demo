@@ -1,0 +1,65 @@
+/* Test the optimized private TX kernels against a bit-by-bit independent
+ * source. Actual ARM/full-call audio and symbol CRCs are tested separately. */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "modem_tones.c"
+static uint32_t rnd=0xe0d27aa1;
+static uint32_t random32(void){rnd=rnd*1664525u+1013904223u;return rnd;}
+static unsigned slow_scramble(unsigned *reg,unsigned b)
+{
+    unsigned q=(b^(*reg>>22)^(*reg>>17))&1;
+    *reg=((*reg<<1)|q)&0x7fffff;
+    return q;
+}
+static unsigned slow_bit(unsigned stage,unsigned *msg_pos,unsigned *flag_pos)
+{
+    if(stage==MP||stage==MPA){
+        unsigned b=(stage==MP?MP_BITS:MPA_BITS)[*msg_pos];
+        if(++*msg_pos==MP_BITS_N)*msg_pos=0;
+        return b;
+    }
+    if(stage==DATA){unsigned b=(0x7e>>(*flag_pos&7))&1;(*flag_pos)++;return b;}
+    return stage!=ED;
+}
+static void slow_frame(modem_tones_t *s)
+{
+    unsigned k=(s->stage==DATA||s->stage==B1D)?6:1;
+    for(unsigned i=0;i<6;i++){
+        s->sign^=slow_scramble(&s->scrambler,slow_bit(s->stage,&s->msg_pos,&s->flag_pos));
+        s->dframe[i]=s->sign?128:0;
+    }
+    for(unsigned i=0;i<6;i++){
+        unsigned j=0;
+        for(unsigned b=0;b<k;b++)j|=slow_scramble(&s->scrambler,slow_bit(s->stage,&s->msg_pos,&s->flag_pos))<<b;
+        unsigned u=k==6?88-j:j?72:88;
+        s->dframe[i]|=127-u;
+    }
+    s->dframe_pos=0;
+}
+int main(void)
+{
+    modem_tones_t fast={0},slow={0};
+    for(unsigned i=0;i<4096;i++){
+        unsigned seed=random32()&0x7fffff;
+        for(unsigned b=0;b<64;b++){
+            fast.scrambler=seed;unsigned reg=seed,out=0;
+            for(unsigned n=0;n<6;n++)out|=slow_scramble(&reg,(b>>n)&1)<<n;
+            assert(gpc6(&fast,b)==out&&fast.scrambler==reg);
+        }
+    }
+    const unsigned modes[]={TRN2D,MP,MPA,ED,B1D,DATA};
+    for(unsigned i=0;i<16384;i++){
+        for(unsigned st=0;st<sizeof modes/sizeof *modes;st++){
+            fast.stage=modes[st];fast.scrambler=random32()&0x7fffff;fast.sign=random32()>>31;
+            fast.msg_pos=6*(random32()%(MP_BITS_N/6));fast.flag_pos=random32();
+            slow=fast;
+            map_frame(&fast);slow_frame(&slow);
+            assert(fast.scrambler==slow.scrambler&&fast.sign==slow.sign&&
+                   fast.msg_pos==slow.msg_pos&&fast.flag_pos==slow.flag_pos&&
+                   !memcmp(fast.dframe,slow.dframe,6)&&fast.dframe_pos==slow.dframe_pos);
+        }
+    }
+    puts("262144 randomized six-bit GPC groups; 98304 mapper frames / 589824 codewords match scalar reference");
+    return 0;
+}

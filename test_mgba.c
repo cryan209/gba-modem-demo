@@ -101,6 +101,14 @@ int main(int argc,char **argv) {
     unsigned dial_meter_frames=0, data_meter_frames=0, dual_phase_frames=0, dial_cpu_max=0, data_cpu_max=0, valid_ui=1;
 #endif
     unsigned miss_stage[STAGES+1]={0},last_miss=0;
+    /* Optional emulator-side profiling. Sample the cumulative counters
+     * each video frame and restart only the peak counter. No ROM-side
+     * instrumentation. A frame spanning a transition is attributed to
+     * its last stage; the overall worst is still an exact block maximum. */
+    int profile=getenv("BAUD_CYCLE_PROFILE")!=NULL;
+    uint32_t prev_cycles=0,prev_blocks=0,profile_max=0;
+    uint64_t stage_cycles[STAGES]={0};
+    uint32_t stage_blocks[STAGES]={0},stage_max[STAGES]={0};
     for(unsigned frame=0;frame<2400;frame++) {
         core->runFrame(core);
         short l[4096],r[4096];
@@ -118,6 +126,14 @@ int main(int argc,char **argv) {
             nb++;
         }
         uint32_t current=read32(core,3);
+        if(profile&&current<STAGES&&read32(core,0)==0x42415544){
+            unsigned c=read32(core,13),b=read32(core,14),m=read32(core,15);
+            stage_cycles[current]+=c-prev_cycles;stage_blocks[current]+=b-prev_blocks;
+            if(m>stage_max[current])stage_max[current]=m;
+            if(m>profile_max)profile_max=m;
+            prev_cycles=c;prev_blocks=b;
+            core->busWrite32(core,BASE+4*15,0);
+        }
         unsigned miss=read32(core,4);if(current<=STAGES&&miss>=last_miss)miss_stage[current]+=miss-last_miss;last_miss=miss;
         if(read32(core,0)==0x42415544 && current!=stage) {
             stage=current;
@@ -208,7 +224,10 @@ int main(int argc,char **argv) {
         oracle_ok &= core->busRead16(core,0x05000000+2*(120+j))==
                      (j==2?(31|(23<<5)|(8<<10)):(6|(31<<5)|(22<<10)));
 #endif
-    unsigned blocks=read32(core,14), cycles=read32(core,13), maximum=read32(core,15);
+    if(profile)for(unsigned i=0;i<STAGES;i++)if(stage_blocks[i])
+        printf("Profile %-16s %5u blocks %7.1f mean %5u peak\n",
+            stage_name[i],stage_blocks[i],(double)stage_cycles[i]/stage_blocks[i],stage_max[i]);
+    unsigned blocks=read32(core,14), cycles=read32(core,13), maximum=profile?profile_max:read32(core,15);
     printf("ARM cycle budget: %u blocks, %.2f%% average, %u/8192 worst (%.2f%%)\n",
            blocks,blocks?100.0*cycles/blocks/8192:0.0,maximum,100.0*maximum/8192);
     oracle_ok &= blocks==(count+3)/4 && cycles>0 && maximum<8192;
@@ -222,6 +241,7 @@ int main(int argc,char **argv) {
 #endif
     int ok=oracle_ok && read32(core,0)==0x42415544 && read32(core,1)==count && read32(core,2)==expected &&
            read32(core,3)==DONE && read32(core,4)==0 && read32(core,6)==peak && audio_peak>100;
+    if(profile){core->deinit(core);free(video);return ok?0:1;}
     /* Exercise the actual keypad controls, then repeat a complete call. */
     core->setKeys(core,1); core->runFrame(core); core->setKeys(core,0); core->runFrame(core);
     ok &= read32(core,5)==2 && read32(core,3)!=DONE;

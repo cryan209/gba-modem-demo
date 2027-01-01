@@ -19,7 +19,12 @@ ROM void phase4_enter(phase4_rx_t *r)
     r->stage++;r->clock=8192;
 }
 
+#ifdef GBA_NEGOTIATE
+extern const uint8_t baud_reverse6[64];
+#define rev6 baud_reverse6
+#else
 static const uint8_t rev6[64]={0,32,16,48,8,40,24,56,4,36,20,52,12,44,28,60,2,34,18,50,10,42,26,58,6,38,22,54,14,46,30,62,1,33,17,49,9,41,25,57,5,37,21,53,13,45,29,61,3,35,19,51,11,43,27,59,7,39,23,55,15,47,31,63};
+#endif
 static unsigned descramble6(phase4_rx_t *r,unsigned bits)
 {
     unsigned reg=r->scrambler;

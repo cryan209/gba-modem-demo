@@ -16,11 +16,11 @@ typedef struct {
     uint32_t pos, phase, phase2, am, bit_clock, bit, probe_phase[21], hop;
     uint32_t pcm_phase, pcm_slot, scrambler, source_symbols, source_crc;
     uint32_t up_scrambler, symbol_phase, up_symbols, up_crc, flag_pos, dil_crc;
-    unsigned stage, sign, dframe_pos, up_diff, history_pos, msg_pos, symbol_index;
+    unsigned stage, sign, dframe_pos, up_diff, msg_pos, symbol_index;
     int pcm_value, pcm_prev1, pcm_prev2;
     unsigned dil_sp,dil_tp;
     uint8_t dframe[6];
-    int16_t hist_i[21],hist_q[21];
+    union {uint32_t word[21];int16_t iq[21][2];} hist;
 } modem_tones_t;
 void tones_reset(modem_tones_t *s);
 int8_t tones_next(modem_tones_t *s);

@@ -1024,3 +1024,51 @@ progression; the receive pipeline spans boundaries by two DS0 symbols.
 Ja and upstream CPt/CP/CP' decoding, independent timing recovery and
 general adaptive channel/equalizer support, MP Type 1, downstream
 ED/B1/data, and full live V.90 payload receive remain outstanding.
+
+## ARM7 performance pass (v0.21.0)
+
+The negotiated ROM retains the same DSP, received bits, timing, modulation,
+and UI controls while reducing real-time computation. Optimizations:
+
+- Newest-first packed complex history. At each inserted symbol an ARM
+  load/store-multiple loop shifts groups of four words, eliminating a wrap
+  decision from every FIR tap. Three-tap unrolling preserves the original
+  Q14 coefficients and both accumulator values bit-for-bit.
+- Compute six chronological GPC bits at once from the previous scrambler
+  state. Pack sign and magnitude groups without changing mapper order;
+  MP/MP' use six-bit message groups, B1d/ED use constant bits, and
+  the DATA source uses six bits of its repeating HDLC flag. TX and RX
+  share the reverse-six lookup in the negotiated build.
+- The primary receive FIR uses three adjacent 32-bit coefficient loads
+  via ARM LDM and a signed-byte multiplier for early termination.
+- Skip finished receive gates, and place the level/CPU and receive
+  telemetry panel updates in separate audio blocks. All previous
+  received-status lamps and 32 Hz refresh cadence remain in place.
+
+Measured on the real ROM instructions running in mGBA (16.78 MHz ARM7,
+8192 cycles per four stereo samples):
+
+| Full negotiated call | v0.20.0 | v0.21.0 |
+|---|---:|---:|
+| Peak block cycles | 7,921 (96.69%) | 6,845 (83.56%) |
+| Average CPU | 48.12% | 43.88% |
+| Concurrent DATA stage mean, cycles/block | 6,251.6 | 4,617.8 |
+| IWRAM spare before reserved 4 KiB stack | 60 bytes | 1,408 bytes |
+| Audio deadline misses | 0 | 0 |
+
+The DATA stage uses about 26% fewer cycles on average; its per-video-frame
+measurement includes a small contribution from nearby transitions. Run
+`BAUD_CYCLE_PROFILE=1 build/negotiated/test_mgba build/negotiated/baud-modem.gba /tmp/profile.wav`
+for emulator-side per-stage timing; no firmware-side profiling code is
+needed. The peak counter is sampled/reset between video frames during
+this optional measurement. The ordinary full test verifies the actual
+unchanged overall block maximum and all receive/negative-control cases.
+
+The new independent scalar regression checks 262,144 randomized six-bit
+GPC groups and 98,304 mapping frames (589,824 codewords) exactly. An A/B
+native source run against v0.20.0 compared 1,852,196 interleaved sample
+bytes across all seven generated call profiles (mono right lane zero);
+every byte matched. The actual ARM full-call source PCM hash
+`10f6a52f` and all receiver counts, source codeword/symbol checksums,
+restart, mute controls, reference-call and V.32bis tests still pass.
+Physical ARM7 hardware has not been timed.
