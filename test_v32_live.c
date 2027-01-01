@@ -39,7 +39,7 @@ static int tile_contains(struct mCore *c,unsigned row,const char *s){
 }
 static void check_trace(struct mCore *c,const v32_live_t *h){
     assert(rd(c,37)==h->trace_total&&rd(c,38)==h->trace_crc&&rd(c,39)==h->trace_count);
-    unsigned pos=rd(c,40),base=rd(c,41),rx=0,rate=0,txdata=0;
+    unsigned pos=rd(c,40),base=rd(c,41),rx=0,rate=0,txdata=0,rxdata=0;
     assert(base>=0x02001000&&base+4096<0x02040000);
     for(unsigned i=0;i<h->trace_count;i++){
         const v32_trace_event_t *e=v32_trace_get(h,i);
@@ -47,19 +47,56 @@ static void check_trace(struct mCore *c,const v32_live_t *h){
         assert(c->busRead32(c,addr)==e->stamp);
         assert(c->busRead32(c,addr+4)==(e->lane|(e->dir<<8)|(e->kind<<16)|(e->n<<24)));
         for(unsigned j=0;j<8;j++)assert(c->busRead8(c,addr+8+j)==e->bytes[j]);
-        if(e->dir==TRACE_RX){if(e->kind<=TRACE_CJ)rx++;else{assert(e->kind==TRACE_R||e->kind==TRACE_E);rate++;}}
-        if(e->kind>=TRACE_DTE&&e->kind<=TRACE_QAM){assert(e->dir==TRACE_TX);txdata++;}
+        if(e->dir==TRACE_RX){if(e->kind<=TRACE_CJ)rx++;else if(e->kind==TRACE_DTE){assert(e->n==6);rxdata++;}else{assert(e->kind==TRACE_R||e->kind==TRACE_E);rate++;}}
+        if(e->kind>=TRACE_DTE&&e->kind<=TRACE_QAM&&e->dir==TRACE_TX)txdata++;
         if(e->kind==TRACE_TSYM){assert(e->dir==TRACE_TX&&e->n==8);for(unsigned j=0;j<8;j++)assert(e->bytes[j]<4||e->bytes[j]==255);}
         if(e->kind==TRACE_R){assert((e->dir==TRACE_TX||e->dir==TRACE_RX)&&e->n==2&&((e->bytes[0]==0xf0&&e->bytes[1]==0x9f)||(e->bytes[0]==0x90&&e->bytes[1]==0x99)));}
         if(e->kind==TRACE_E){assert((e->dir==TRACE_TX||e->dir==TRACE_RX)&&e->n==2&&e->bytes[0]==0x9f&&e->bytes[1]==0x99);}
         if(e->kind==TRACE_B1){assert(e->dir==TRACE_TX&&e->n==6);for(unsigned j=0;j<6;j++)assert(e->bytes[j]==255);}
     }
-    printf("Actual ARM trace ring: %u events, %u recovered V.21 frames, %u recovered R/E words, %u TX data snapshots; byte-exact host match.\n",h->trace_count,rx,rate,txdata);
+    printf("Actual ARM trace ring: %u events, %u recovered V.21 frames, %u recovered R/E words, %u TX data snapshots, %u RX data snapshots; byte-exact host match.\n",h->trace_count,rx,rate,txdata,rxdata);
 }
 static void assert_latest_dte(const v32_live_t *s,unsigned expected){
     for(unsigned i=s->trace_count;i;i--){
         const v32_trace_event_t *e=v32_trace_get(s,i-1);
         if(e->lane==0&&e->kind==TRACE_DTE&&e->dir==TRACE_TX){
+            assert(e->n==6);for(unsigned j=0;j<6;j++)assert(e->bytes[j]==expected);return;
+        }
+    }
+    assert(0);
+}
+static uint32_t expected_crc(unsigned n,unsigned flags){
+    uint32_t crc=2166136261u,prbs=0x7fff;
+    for(unsigned j=0;j<n;j++){
+        unsigned byte=0;
+        if(flags)byte=0x7e;
+        else for(unsigned k=0;k<8;k++){
+            byte|=((prbs>>14)&1)<<k;
+            prbs=((prbs<<1)|(((prbs>>14)^(prbs>>13))&1))&0x7fff;
+        }
+        crc=(crc^byte)*16777619u;
+    }
+    return crc;
+}
+static uint32_t expected_mixed_crc(unsigned n,unsigned alt_start,unsigned flags_start){
+    uint32_t crc=2166136261u,prbs=0x7fff;unsigned bit=0;
+    for(unsigned j=0;j<n;j++){
+        unsigned byte=0;
+        for(unsigned k=0;k<8;k++,bit++){
+            unsigned b;
+            if(bit<alt_start){b=(prbs>>14)&1;prbs=((prbs<<1)|(((prbs>>14)^(prbs>>13))&1))&0x7fff;}
+            else if(bit<flags_start)b=(bit&1)^1;
+            else b=(0x7e>>(bit&7))&1;
+            byte|=b<<k;
+        }
+        crc=(crc^byte)*16777619u;
+    }
+    return crc;
+}
+static void assert_latest_rx(const v32_live_t *s,unsigned expected){
+    for(unsigned i=s->trace_count;i;i--){
+        const v32_trace_event_t *e=v32_trace_get(s,i-1);
+        if(e->lane==1&&e->kind==TRACE_DTE&&e->dir==TRACE_RX){
             assert(e->n==6);for(unsigned j=0;j<6;j++)assert(e->bytes[j]==expected);return;
         }
     }
@@ -194,6 +231,9 @@ int main(int argc,char **argv){
     v32_live_t hold;v32_live_start(&hold,1);compare_hold(c,&hold);check_trace(c,&hold);
     assert(rd(c,23)==0x1ff&&rd(c,24)==1&&rd(c,25)==1&&rd(c,26)==1);
     assert(rd(c,46)==1&&rd(c,47)==2&&rd(c,48)==1&&rd(c,49)==0x999f&&rd(c,50)==0x999f);
+    printf("ARM received QAM states %u/%u bytes %u/%u CRC %08x/%08x errors %u/%u\n",rd(c,53),rd(c,54),rd(c,55),rd(c,56),rd(c,57),rd(c,58),rd(c,59),rd(c,60));
+    assert(rd(c,53)==QAM_DATA&&rd(c,54)==QAM_DATA&&rd(c,55)>90000&&rd(c,56)>90000&&rd(c,59)==0&&rd(c,60)==0);
+    assert(rd(c,57)==expected_crc(rd(c,55),1)&&rd(c,58)==expected_crc(rd(c,56),0));
     assert(rd(c,27)==hold.rx_low.bit_count&&rd(c,28)==hold.rx_high.bit_count);
     assert(rd(c,29)==hold.rx_low.bit_crc&&rd(c,30)==hold.rx_high.bit_crc);
     assert(rd(c,31)==hold.training_start[0]&&rd(c,32)==hold.training_start[1]);
@@ -211,7 +251,7 @@ int main(int argc,char **argv){
     fclose(hr);
     key(c,4);assert(rd(c,42)==1);
     unsigned redraw=0;
-    while((c->busRead16(c,0x04000000)&7)!=0&&redraw<15){c->runFrame(c);blip_clear(l);blip_clear(r);redraw++;}
+    while((c->busRead16(c,0x04000000)&7)!=0&&redraw<30){c->runFrame(c);blip_clear(l);blip_clear(r);redraw++;}
     assert((c->busRead16(c,0x04000000)&7)==0);
     c->runFrame(c);blip_clear(l);blip_clear(r);
     assert(tile_contains(c,0,"TRACE"));unsigned data_rows=0;
@@ -224,12 +264,20 @@ int main(int argc,char **argv){
     unsigned before=rd(c,13),crc=rd(c,14);
     key(c,0x10);for(unsigned i=0;i<180;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
     assert(rd(c,21)==V32_ALT&&rd(c,13)>before&&rd(c,14)!=crc);
-    advance(&hold,rd(c,22));v32_live_set_pattern(&hold,V32_ALT);compare_hold(c,&hold);assert_latest_dte(&hold,0x55);
+    advance(&hold,rd(c,22));unsigned alt_start=(hold.lane[0].data_count-128)*6;v32_live_set_pattern(&hold,V32_ALT);compare_hold(c,&hold);assert_latest_dte(&hold,0x55);assert_latest_rx(&hold,0x55);
     key(c,0x10);for(unsigned i=0;i<180;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
     assert(rd(c,21)==V32_FLAGS&&rd(c,2)==REF_DATA&&rd(c,9)==0);
-    advance(&hold,rd(c,22));v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);assert_latest_dte(&hold,0x7e);
+    advance(&hold,rd(c,22));unsigned flags_start=(hold.lane[0].data_count-128)*6;v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);assert_latest_dte(&hold,0x7e);assert_latest_rx(&hold,0x7e);
     printf("HOLD: %u / %u transmitted data symbols, pattern %u, %u deadline misses, worst %.2f%%; live pattern-change sample CRCs exact\n",rd(c,13),rd(c,17),rd(c,21),rd(c,9),100.0*rd(c,8)/8192);
-    assert(rd(c,8)<8192);screenshot(video);key(c,2);assert(rd(c,2)==REF_READY);
+    assert(rd(c,8)<8192&&rd(c,53)==QAM_DATA&&rd(c,54)==QAM_DATA&&rd(c,59)==0&&rd(c,60)==0);
+    assert(rd(c,57)==expected_crc(rd(c,55),1)&&rd(c,58)==expected_mixed_crc(rd(c,56),alt_start,flags_start));
+    printf("ARM full mixed payload: %u/%u actual decoded bytes, independent serial source CRCs %08x/%08x exact.\n",rd(c,55),rd(c,56),rd(c,57),rd(c,58));
+    screenshot(video);
+    unsigned before_mute=rd(c,56);
+    c->setKeys(c,0x200);for(unsigned i=0;i<12;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
+    printf("ARM QAM mute: state %u/%u bytes %u/%u (before mute %u), errors %u/%u\n",rd(c,53),rd(c,54),rd(c,55),rd(c,56),before_mute,rd(c,59),rd(c,60));
+    assert(rd(c,54)==QAM_FAIL&&rd(c,53)==QAM_DATA&&rd(c,56)<before_mute+256&&rd(c,60)==1&&rd(c,9)==0);
+    c->setKeys(c,0);key(c,2);assert(rd(c,2)==REF_READY);
     /* Real input interruption: two V.8 failures, then late AC and S
      * failures. No B1/data symbols may leak out of either transmitter. */
     for(unsigned mask=0x100;mask<=0x200;mask+=0x100){
@@ -255,7 +303,7 @@ int main(int argc,char **argv){
         c->runFrame(c);blip_clear(l);blip_clear(r);
     }
     assert(rd(c,2)==REF_DATA&&rd(c,13)>=1024&&rd(c,17)>=1024&&rd(c,23)==0x1ff&&rd(c,9)==0);
-    v32_live_start(&hold,1);v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);assert_latest_dte(&hold,0x7e);
+    v32_live_start(&hold,1);v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);assert_latest_dte(&hold,0x7e);assert_latest_rx(&hold,0x7e);
     puts("Unmuted fresh redial after all four failures: live data, host CRC exact, no reboot.");
     key(c,2);
     /* Every menu loop generates live, non-silent waveforms continuously;

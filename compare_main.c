@@ -22,7 +22,7 @@ static compare_t call;
 static unsigned mode;
 #ifdef GBA_V32_LIVE
 static unsigned pattern,view,menu_choice,scroll,ui_row,ui_dirty,ui_total,ui_first,ui_visible,tile_front;
-static unsigned number_step,meter_snap_l,meter_snap_r,published_state;
+static unsigned number_step,meter_snap_l,meter_snap_r,published_state,snapshot_pending,phase_pending;
 enum { VIEW_PANEL, VIEW_LOG, VIEW_MENU };
 #define TILEMAP ((volatile uint16_t *)(0x0600f000u+((tile_front^1u)<<11)))
 #define TILEFONT ((volatile uint32_t *)0x0600c000)
@@ -108,7 +108,7 @@ __attribute__((noinline)) static void ui_step(void){
         }else if(r==1)tile_line(r,"TX GREEN RX AMBER DET CYAN",T_TEXT);
         else if(r>=2&&r<18){
             if(r-2<ui_visible)log_line(r,ui_first+r-2);else tile_line(r,"",T_TEXT);
-        }else if(r==18)tile_line(r,"RX V.21 R/E ONLY - NO RX QAM",T_DET);
+        }else if(r==18)tile_line(r,"RX V.21 R/E & HOLD DTE",T_DET);
         else tile_line(r,"UP DOWN SCROLL SELECT PANEL",T_TEXT);
     }
     if(ui_row>=20){tile_front^=1;R16(0x04000008)=(3u<<2)|((30u+tile_front)<<8);R16(0x04000000)=0x0100;ui_dirty=0;ui_row=0;}
@@ -130,6 +130,7 @@ __attribute__((noinline)) static void ui_step(void){
 #define RX_S 190
 #define RX_FAIL 191
 #define RX_RE 194
+#define RX_QAM 195
 __attribute__((section(".romtext"),noinline)) static void rect(unsigned x,unsigned y,unsigned w,unsigned h,unsigned c);
 __attribute__((section(".romtext"),noinline)) static void digit(unsigned x,unsigned y,unsigned base){
     rect(x+1,y,4,1,base);rect(x+5,y+1,1,2,base+1);
@@ -177,7 +178,7 @@ __attribute__((section(".romtext"),noinline)) static void draw(void){
     text(140,18,"CI",RX_CI,1);text(156,18,"CM",RX_CM,1);
     text(172,18,"JM",RX_JM,1);text(188,18,"CJ",RX_CJ,1);
     text(204,18,"AC",RX_AC,1);text(222,18,"S",RX_S,1);
-    text(8,27,"CALLER L / TX",1,1);text(90,27,"RE",RX_RE,1);text(107,27,"SIM",2,1);text(128,27,"ANSWER R / TX",3,1);
+    text(8,27,"CALLER L / TX",1,1);text(90,27,"RE",RX_RE,1);text(105,27,"QAM",RX_QAM,1);text(128,27,"ANSWER R / TX",3,1);
     static const char *const left[]={"IDLE","DIAL","CI","CM","CJ","A / C","S / S-BAR","TRN","R1 / R2 / E","B1","DATA 128 QAM"};
     static const char *const right[]={"IDLE","WAIT","ANSAM","JM","WAIT CJ","AC / CA","S / S-BAR","TRN","R / R3 / E","B1","DATA 128 QAM"};
     for(unsigned i=0;i<V32_PHASES;i++){
@@ -226,13 +227,19 @@ static void publish_rx_results(void){
     DBG[49]=call.rate_rx[0].last_e;DBG[50]=call.rate_rx[1].last_e;
 }
 #endif
-static void panel(unsigned left,unsigned right){
 #ifdef GBA_V32_LIVE
+__attribute__((section(".romtext"),noinline)) static void phase_panel(void){
     unsigned lp=v32_live_phase(&call,0),rp=v32_live_phase(&call,1);
     for(unsigned i=0;i<V32_PHASES;i++){
         PAL[LPH+i]=i==lp?GREEN:DIM;
         PAL[RPH+i]=i==rp?AMBER:DIM;
     }
+    DBG[19]=lp;DBG[20]=rp;
+}
+__attribute__((section(".romtext"),noinline))
+#endif
+static void panel(unsigned left,unsigned right){
+#ifdef GBA_V32_LIVE
     number_step=1;meter_snap_l=left;meter_snap_r=right;
     PAL[MODE_AUTO]=mode==V32_AUTO?GREEN:DIM;PAL[MODE_HOLD]=mode==V32_HOLD?GREEN:DIM;PAL[MODE_LOOP]=mode>=V32_LOOP_CI?GREEN:DIM;
     PAL[PAT_PRBS]=mode&&pattern==V32_PRBS?GREEN:DIM;
@@ -244,24 +251,13 @@ static void panel(unsigned left,unsigned right){
     PAL[RX_AC]=mode&&(call.acq_result==1||(mode==V32_LOOP_AC&&call.ac[0].detected&&call.ac[1].detected))?GREEN:DIM;
     PAL[RX_S]=mode&&(call.sync_result==1||(mode>=V32_LOOP_S&&mode<=V32_LOOP_SBAR&&call.sync[0].detected&&call.sync[1].detected))?GREEN:DIM;
     PAL[RX_RE]=(call.rate_result==1||(mode==V32_LOOP_R&&call.rate_rx[0].r_count&&call.rate_rx[1].r_count))?GREEN:DIM;
-    PAL[RX_FAIL]=mode&&call.stage==REF_END&&(call.v8_result==2||call.acq_result==2||call.sync_result==2||call.rate_result==2)?RGB(31,4,4):PAL[0];
-    DBG[19]=lp;DBG[20]=rp;DBG[21]=pattern;
+    PAL[RX_QAM]=mode==V32_HOLD&&call.qam_rx[0].state==QAM_DATA&&call.qam_rx[1].state==QAM_DATA?GREEN:DIM;
+    PAL[RX_FAIL]=mode&&((call.stage==REF_END&&(call.v8_result==2||call.acq_result==2||call.sync_result==2||call.rate_result==2))||call.qam_rx[0].state==QAM_FAIL||call.qam_rx[1].state==QAM_FAIL)?RGB(31,4,4):PAL[0];
+    DBG[21]=pattern;
     DBG[23]=(ci?1:0)|(cm?2:0)|(jm?4:0)|(cj?8:0)|
         (call.tone.detected?16:0)|(call.ac[0].detected?32:0)|(call.ac[1].detected?64:0)|
         (call.sync[0].detected?128:0)|(call.sync[1].detected?256:0);
-    DBG[24]=call.v8_result;DBG[25]=call.acq_result;DBG[26]=call.sync_result;
-    DBG[27]=call.rx_low.bit_count;DBG[28]=call.rx_high.bit_count;
-    DBG[29]=call.rx_low.bit_crc;DBG[30]=call.rx_high.bit_crc;
-    DBG[31]=call.training_start[0];DBG[32]=call.training_start[1];
-    DBG[33]=call.rx_low.cm;DBG[34]=call.rx_high.jm;
-    DBG[35]=call.rx_low.byte_crc;DBG[36]=call.rx_high.byte_crc;
-    DBG[46]=call.rate_result;DBG[47]=call.rate_rx[0].r_count;DBG[48]=call.rate_rx[1].r_count;DBG[49]=call.rate_rx[0].last_e;DBG[50]=call.rate_rx[1].last_e;
-    DBG[37]=call.trace_total;DBG[38]=call.trace_crc;DBG[39]=call.trace_count;DBG[40]=call.trace_head;
-    DBG[41]=(uint32_t)(uintptr_t)call.trace;DBG[42]=view;DBG[43]=menu_choice;DBG[44]=scroll;
-    for(unsigned lane=0;lane<2;lane++){
-        DBG[11+lane*4]=call.lane[lane].train_count;DBG[12+lane*4]=call.lane[lane].train_crc;
-        DBG[13+lane*4]=call.lane[lane].data_count;DBG[14+lane*4]=call.lane[lane].data_crc;
-    }
+
 #else
     for(unsigned i=0;i<4;i++)PAL[16+i]=i==mode?GREEN:INK;
     for(unsigned i=0;i<6;i++)PAL[64+i]=i==call.stage?AMBER:DIM;
@@ -273,9 +269,27 @@ static void panel(unsigned left,unsigned right){
     }
 #endif
 }
+#ifdef GBA_V32_LIVE
+__attribute__((section(".romtext"),noinline)) static void snapshot(void){
+    DBG[24]=call.v8_result;DBG[25]=call.acq_result;DBG[26]=call.sync_result;
+    DBG[27]=call.rx_low.bit_count;DBG[28]=call.rx_high.bit_count;
+    DBG[29]=call.rx_low.bit_crc;DBG[30]=call.rx_high.bit_crc;
+    DBG[31]=call.training_start[0];DBG[32]=call.training_start[1];
+    DBG[33]=call.rx_low.cm;DBG[34]=call.rx_high.jm;
+    DBG[35]=call.rx_low.byte_crc;DBG[36]=call.rx_high.byte_crc;
+    DBG[46]=call.rate_result;DBG[47]=call.rate_rx[0].r_count;DBG[48]=call.rate_rx[1].r_count;DBG[49]=call.rate_rx[0].last_e;DBG[50]=call.rate_rx[1].last_e;
+    DBG[53]=call.qam_rx[0].state;DBG[54]=call.qam_rx[1].state;DBG[55]=call.qam_rx[0].bytes;DBG[56]=call.qam_rx[1].bytes;DBG[57]=call.qam_rx[0].crc;DBG[58]=call.qam_rx[1].crc;DBG[59]=call.qam_rx[0].errors;DBG[60]=call.qam_rx[1].errors;
+    DBG[37]=call.trace_total;DBG[38]=call.trace_crc;DBG[39]=call.trace_count;DBG[40]=call.trace_head;
+    DBG[41]=(uint32_t)(uintptr_t)call.trace;DBG[42]=view;DBG[43]=menu_choice;DBG[44]=scroll;
+    for(unsigned lane=0;lane<2;lane++){
+        DBG[11+lane*4]=call.lane[lane].train_count;DBG[12+lane*4]=call.lane[lane].train_crc;
+        DBG[13+lane*4]=call.lane[lane].data_count;DBG[14+lane*4]=call.lane[lane].data_crc;
+    }
+}
+#endif
 void gba_main(void){
     R16(0x04000208)=0;R16(0x04000102)=0;R16(0x04000106)=0;R16(0x0400010a)=0;
-    for(unsigned i=0;i<=52;i++)DBG[i]=0;
+    for(unsigned i=0;i<=60;i++)DBG[i]=0;
     DBG[0]=0x434f4d50;
 #ifdef GBA_V32_LIVE
     mode=1; /* Real-time HOLD is the normal interactive experience. */
@@ -287,6 +301,9 @@ void gba_main(void){
     init_tiles();menu_choice=mode;show_view(VIEW_PANEL);
 #endif
     panel(0,0);
+#ifdef GBA_V32_LIVE
+    phase_panel();snapshot();
+#endif
     R16(0x04000084)=0x80;R16(0x04000088)=0x200;R16(0x04000082)=0x9a0c;
     for(unsigned i=0;i<4;i++){R32(0x040000a0)=0;R32(0x040000a4)=0;}
     R16(0x04000202)=TIMER1_BIT;R16(0x04000100)=(uint16_t)-2048;
@@ -324,6 +341,7 @@ void gba_main(void){
         if(press&2){call.stage=REF_READY;panel(0,0);
 #ifdef GBA_V32_LIVE
             if(view==VIEW_MENU)show_view(VIEW_PANEL);
+            phase_panel();snapshot();
 #endif
         }
 #ifdef GBA_V32_LIVE
@@ -357,19 +375,40 @@ void gba_main(void){
 #endif
         unsigned panel_budget=5700;
 #ifdef GBA_V32_LIVE
+        panel_budget=5200;
+#endif
+#ifdef GBA_V32_LIVE
         unsigned ui_budget=5500;
 #endif
 #ifdef GBA_V32_LIVE
-        if((mode==V32_HOLD&&!call.rate_result)||mode==V32_LOOP_R||mode==V32_LOOP_E){panel_budget=5500;ui_budget=5200;}
+        if((mode==V32_HOLD&&!call.rate_result)||mode==V32_LOOP_R||mode==V32_LOOP_E){panel_budget=5000;ui_budget=5200;}
 #endif
         unsigned work_flags=0;
 #ifdef GBA_V32_LIVE
+        /* The TX framing state already knows the short caller V.8 phases.
+         * Publish changes even when the full panel cannot fit this block. */
+        if(mode<=V32_HOLD&&call.stage==REF_TRAIN&&!call.lane[0].train_count){
+            unsigned phase=call.tx_trace[0].phase,prev_phase=DBG[19];
+            if(phase!=prev_phase){PAL[LPH+prev_phase]=DIM;PAL[LPH+phase]=GREEN;DBG[19]=phase;}
+            if(call.tx_trace[1].phase==V32_MENU&&DBG[20]!=V32_MENU){PAL[RPH+DBG[20]]=DIM;PAL[RPH+V32_MENU]=AMBER;DBG[20]=V32_MENU;}
+        }
         if((call.t&31u)==0&&(uint16_t)(R16(0x04000108)-began)<7450)publish_rx_results();
 #endif
-        if((++blocks>=64&&(uint16_t)(R16(0x04000108)-began)<panel_budget)||(live&&call.stage==REF_END)){
+        if(live&&call.stage==REF_END)blocks=64;
+        ++blocks;
+#ifdef GBA_V32_LIVE
+        if(live&&((call.t&127u)==0||call.stage==REF_END))phase_pending=1;
+        if(phase_pending&&(uint16_t)(R16(0x04000108)-began)<6100){phase_panel();phase_pending=0;work_flags=5;}
+        else
+#endif
+        if(blocks>=64&&(uint16_t)(R16(0x04000108)-began)<panel_budget){
             panel((lp*12+127)>>7,(rp*12+127)>>7);blocks=lp=rp=0;work_flags=1;
+#ifdef GBA_V32_LIVE
+            snapshot_pending=1;
+#endif
         }
 #ifdef GBA_V32_LIVE
+        else if(snapshot_pending&&(uint16_t)(R16(0x04000108)-began)<5800){snapshot();snapshot_pending=0;work_flags=4;}
         else if(view==VIEW_PANEL&&number_step&&(uint16_t)(R16(0x04000108)-began)<6100){number_update();work_flags=3;}
         else if((uint16_t)(R16(0x04000108)-began)<ui_budget){ui_step();work_flags=2;}
 #endif

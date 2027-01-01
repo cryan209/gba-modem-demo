@@ -3,6 +3,7 @@
 #include "compare_audio.h"
 #include "v21_rx.h"
 #include "v32_rate_rx.h"
+#include "v32_qam_rx.h"
 enum { V32_AUTO, V32_HOLD, V32_LOOP_CI, V32_LOOP_ANS, V32_LOOP_MENU,
        V32_LOOP_CJ, V32_LOOP_AC, V32_LOOP_S, V32_LOOP_SBAR, V32_LOOP_TRN,
        V32_LOOP_R, V32_LOOP_E, V32_LOOP_B1, V32_LOOP_DATA, V32_MODES };
@@ -41,6 +42,7 @@ typedef struct {
     answer_tone_rx_t tone;
     v32_acq_rx_t ac[2],sync[2];
     v32_rate_rx_t rate_rx[2];
+    v32_qam_rx_t qam_rx[2];
     uint32_t ci_end,ans_start,ans_end,cm_start,cm_end,cj_end,jm_start,jm_end,training_start[2];
     unsigned v8_result,acq_result,sync_result,rate_result,mute;
     v32_tx_trace_t tx_trace[2];

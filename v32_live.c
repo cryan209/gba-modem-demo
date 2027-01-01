@@ -1,10 +1,11 @@
 /* Live V.32bis transmitter. AUTO retains the native clause 6 trace.
  * HOLD uses internal V.21, A/C, S and demodulated R/E to gate acquisition
- * and data entry. TRN/R/E transmit sequence is scheduled. No PCM
- * recordings, external line input, or QAM payload receiver. */
+ * and data entry. TRN/R/E transmit sequence is scheduled; HOLD receives clean-line
+ * 128-QAM payload from the internal PCM. No external line input. */
 #include "v32_live.h"
 #include "v32_fixture.h"
 #include "sine256.h"
+#include "reverse6.h"
 #define FNV 2166136261u
 #define STEP8(hz) ((uint32_t)(((uint64_t)(hz)*4294967296ULL+4000)/8000))
 #define START_CALL 33597u
@@ -21,6 +22,9 @@ static unsigned scramble(v32_lane_t *s,unsigned b){
     b=(b^(s->reg>>(s->role?4:17))^(s->reg>>22))&1;
     s->reg=((s->reg<<1)|b)&0x7fffff;return b;
 }
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 void v32_lane_start(v32_lane_t *s,unsigned role){
     s->reg=0;/* Native capture has a three-sample shaper/clock origin offset. */
     s->phase=0x53333333u; /* 117 degrees; arbitrary absolute carrier phase */
@@ -93,21 +97,28 @@ unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
         }
     }else if((!s->acq_gate||s->sync_seen)&&(s->stream||s->data_count<V32_DATA_SYMBOLS)){
         unsigned p=s->data_count,q=0,raw=0;
-        for(unsigned i=0;i<6;i++){
-            unsigned b=1;
-            if((p>=128||s->test==V32_LOOP_DATA)&&s->test!=V32_LOOP_B1){
-                unsigned j=(p-(s->test==V32_LOOP_DATA?0:128))*6+i;
-                if(s->role||(s->stream&&s->pattern==V32_FLAGS))b=(0x7e>>(j&7))&1;
-                else if(s->stream){
-                    if(s->pattern==V32_ALT)b=(j&1)^1;
-                    else {
-                        b=(s->prbs>>14)&1;
-                        s->prbs=((s->prbs<<1)|(((s->prbs>>14)^(s->prbs>>13))&1))&0x7fff;
-                    }
-                }else b=(v32_caller_bits[j>>3]>>(j&7))&1;
+        unsigned is_payload=(p>=128||s->test==V32_LOOP_DATA)&&s->test!=V32_LOOP_B1;
+        if(!is_payload)raw=63;
+        else{
+            unsigned j=(p-(s->test==V32_LOOP_DATA?0:128))*6;
+            if(s->role||(s->stream&&s->pattern==V32_FLAGS))raw=(0x7e7e>>(j&7))&63;
+            else if(s->stream){
+                if(s->pattern==V32_ALT)raw=0x15;
+                else{
+                    raw=reverse6[s->prbs>>9];
+                    s->prbs=((s->prbs<<6)|(((s->prbs>>9)^(s->prbs>>8))&63))&0x7fff;
+                }
+            }else {
+                unsigned byte=j>>3,shift=j&7;
+                unsigned pair=v32_caller_bits[byte];
+                if(shift>2)pair|=(unsigned)v32_caller_bits[byte+1]<<8;
+                raw=(pair>>shift)&63;
             }
-            raw|=b<<i;q|=scramble(s,b)<<i;
         }
+        unsigned reg=s->reg;
+        q=raw^reverse6[(reg>>17)&63]^(s->role?reverse6[(reg<<1)&63]:reverse6[(reg>>12)&63]);
+        if(s->role)q^=(q&1)<<5;
+        s->reg=((reg<<6)|reverse6[q])&0x7fffff;
         s->diff=(s->diff+(q&3))&3;s->conv=trellis[s->conv][s->diff];
         k=((q<<1)&0x78)|(s->diff<<1)|(s->conv>>2);
         map=v32_map_14400;s->data_count++;s->data_crc=(s->data_crc^k)*16777619u;
@@ -179,7 +190,7 @@ static unsigned framed(unsigned bit,const uint8_t *bytes,unsigned n){
 #if defined(__arm__) && !defined(__APPLE__)
 static v32_trace_event_t trace_buffer[V32_TRACE_CAP] __attribute__((section(".ewram")));
 #endif
-static void trace_add(v32_live_t *s,unsigned lane,unsigned dir,unsigned kind,const uint8_t *bytes,unsigned n){
+__attribute__((noinline)) static void trace_add(v32_live_t *s,unsigned lane,unsigned dir,unsigned kind,const uint8_t *bytes,unsigned n){
     v32_trace_event_t *e=&s->trace[s->trace_head];
     unsigned meta=lane|(dir<<8)|(kind<<16)|(n<<24);
     uint32_t h=(s->trace_crc^s->t)*16777619u;h=(h^meta)*16777619u;
@@ -234,6 +245,9 @@ static void rx_push_trace(v32_live_t *s,unsigned lane,v21_rx_t *r,int8_t x){
     }
 }
 static void trace_det(v32_live_t *s,unsigned lane,unsigned kind){trace_add(s,lane,TRACE_DET,kind,0,0);}
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 static int8_t v8(v32_live_t *s,unsigned role,unsigned t){
     static const uint8_t ci[]={0x00,0xc1},menu[]={0xe0,0xc1,0x05,0x13,0x10,0x2a};
     unsigned bit=0,start=0,active=0,phase=V32_IDLE,ord=0;
@@ -415,11 +429,25 @@ static void rate_monitor(v32_live_t *s,unsigned laboratory){
         if(rx->event){
             uint8_t bytes[2]={(uint8_t)rx->word,(uint8_t)(rx->word>>8)};
             trace_add(s,lane,TRACE_RX,rx->event==V32_RATE_R?TRACE_R:TRACE_E,bytes,2);
+            if(!laboratory&&rx->event==V32_RATE_E){
+                v32_qam_rx_t *q=&s->qam_rx[lane];unsigned slot=rx->clock+rx->offset;
+                if(slot>=10)slot-=10;q->slot=slot?slot-1:9;
+                q->scrambler=rx->candidate.scrambler;q->state=QAM_TRAIN;
+            }
         }
     }
     if(s->rate_rx[0].last_e&&s->rate_rx[1].last_e){
         if(laboratory||((s->rate_rx[0].last_e&0x1660)==0x1000&&(s->rate_rx[1].last_e&0x1660)==0x1000))s->rate_result=1;
         else{s->rate_result=2;s->stage=REF_END;}
+    }
+}
+static void qam_monitor(v32_live_t *s){
+    for(unsigned lane=0;lane<2;lane++){
+        v32_qam_rx_t *rx=&s->qam_rx[lane];
+        if(!rx->state||rx->state==QAM_FAIL)continue;
+        int8_t sample=lane?(s->mute&1?0:s->x):(s->mute&2?0:s->y);
+        v32_qam_rx_push(rx,sample);
+        if(rx->event)trace_add(s,lane,TRACE_RX,TRACE_DTE,rx->trace,6);
     }
 }
 static void loop_receive(v32_live_t *s){
@@ -438,7 +466,7 @@ static void loop_receive(v32_live_t *s){
         if(!s->sync[0].detected){v32_acq_push(&s->sync[0],y);if(s->sync[0].detected)trace_det(s,0,TRACE_S);}
         if(!s->sync[1].detected){v32_acq_push(&s->sync[1],x);if(s->sync[1].detected)trace_det(s,1,TRACE_S);}
         break;
-    default:break; /* No TRN or 128-QAM data decoder yet. */
+    default:break; /* TRN/B1/data loops are TX-only; HOLD has payload RX. */
     }
 }
 #if defined(__arm__) && !defined(__APPLE__)
@@ -452,6 +480,8 @@ void v32_live_start(v32_live_t *s,unsigned mode){
     s->lane[0].acq_gate=s->lane[1].acq_gate=mode==V32_HOLD;
     for(unsigned i=0;i<2;i++)s->lane[i].test=mode>=V32_LOOP_AC?mode:0;
     s->v8_result=s->acq_result=s->sync_result=s->rate_result=s->mute=0;
+    v32_qam_rx_init(&s->qam_rx[0],1,0,0);v32_qam_rx_init(&s->qam_rx[1],0,0,0);
+    s->qam_rx[0].state=s->qam_rx[1].state=QAM_IDLE;
     v32_rate_rx_init(&s->rate_rx[0],1,mode==V32_LOOP_E);v32_rate_rx_init(&s->rate_rx[1],0,mode==V32_LOOP_E);
     #if defined(__arm__) && !defined(__APPLE__)
     s->trace=trace_buffer;
@@ -481,6 +511,7 @@ void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
                 s->x=t<s->training_start[0]?hold_v8(s,0,t):v32_lane_sample(&s->lane[0]);
                 s->y=t<s->training_start[1]?hold_v8(s,1,t):v32_lane_sample(&s->lane[1]);
                 if(!s->sync_result)hold_receive(s,t);
+                if(s->qam_rx[0].state||s->qam_rx[1].state)qam_monitor(s);
                 if(!s->rate_result&&(s->sync[0].detected||s->sync[1].detected))rate_monitor(s,0);
                 if(!s->rate_result&&(s->lane[0].data_count>=128||s->lane[1].data_count>=128)){
                     /* E must have been genuinely decoded before user data.

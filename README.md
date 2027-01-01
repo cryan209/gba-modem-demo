@@ -6,6 +6,8 @@ by a scripted V.90 Phase 2–4 sequence and simultaneous data-mode sounds.
 There are no prerecorded audio samples, no external line audio and no
 actual telephone or network connection. The stereo ROM also contains a
 live fixed-point V.21 receiver which demodulates its internal V.8 signals.
+The separate V.32bis live ROM now demodulates actual 14.4 kbit/s PCM
+payload in both directions; see the [v0.11.0 receiver](#actual-144-kbits-v32bis-payload-receiver-v0110).
 
 **[Download the ROMs](https://github.com/cryan209/gba-modem-demo/releases/latest)**
 
@@ -647,3 +649,54 @@ reference was unchanged (CRC a4844689). A separated I/Q transmit FIR
 reduces ARM7 register spills without changing the waveform. All four
 comparison playback modes also passed their independent regressions.
 Physical GBA performance has not been measured.
+
+## Actual 14.4 kbit/s V.32bis payload receiver (v0.11.0)
+
+Open **baud-modem-v32bis-live.gba**, choose HOLD LIVE CALL, and press A.
+SELECT now shows actual received payload octets as amber **RX DTE** rows
+for both endpoints, alongside green TX DTE and TX QAM snapshots. The
+QAM indicator means both receivers have qualified B1 and are decoding
+payload. The standalone B1/data menu loops remain transmitter-only; use
+HOLD for the receive demonstration. A fresh call resets both decoders.
+
+![Actual mGBA TX and demodulated RX DTE trace](docs/gba-v32bis-payload-rx.png)
+
+The receiver gets only the recovered E scrambler history, symbol clock
+and signed PCM samples from the opposite simulated line. A 27-tap complex
+root-raised-cosine bandpass matched filter evaluates three fractional
+symbol-center hypotheses during B1. Known training marks resolve carrier
+rotation and estimate complex gain; a final set of 12 received B1 symbols
+must match before payload reception. The hard slicer identifies actual
+128-QAM points, checks the eight-state trellis parity and independently
+descrambles their six bits. There is no TX data, phase, constellation
+index or PRBS-state shortcut into the decoder.
+
+The packed complex FIR reduces two real convolutions to one ARM7 multiply
+accumulate per tap, with generated bounds on both signed accumulators.
+The parallel six-bit scrambler/descrambler preserves the native bit-serial
+polynomial, including the short GPC tap's within-symbol feedback. Gain
+and timing calibration are staggered across samples. AUTO remains
+byte-for-byte identical to its reference waveform.
+
+Validation:
+- Original native V.32bis caller recording: 6,517 bytes individually
+  compared exactly with the independently recovered native TX octets at
+  each of ten starting offsets (the final five bytes of that capture
+  are not claimed; the hard decoder stops at the end-of-carrier failure).
+- Independent floating-point RRC source: 20 randomized 1,536-byte payloads
+  across both roles, arbitrary carrier phases and sample onsets, 30,720
+  exact bytes; 20 muted-payload controls stop reception.
+- On emulated ARM7, both directions decode live, with separate independent
+  serial-source CRCs for PRBS15, alternating 0x55 and 0x7e flags: 101,815
+  and 101,851 decoded bytes (203,666 total), zero corruption or audio
+  deadline misses, peak 94.78% of a four-sample CPU budget. Muting
+  one line stops that receiver while the opposite receiver continues.
+  All 12 protocol loops, V.8/A-C/S/E mute controls, redial, and all four
+  comparison playback tests pass without missed audio deadlines.
+
+This is a nominal-frequency, clean-line **hard-decision** receiver, not
+a full adaptive or soft-decision Viterbi modem. It does not yet recover
+from symbol errors/retrain, implement LAPM, connect to a real line, or
+support other V.32bis data rates. Decoded bytes are physical-layer bits,
+not necessarily interpreted application data. Physical GBA timing still
+needs measurement.
