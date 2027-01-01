@@ -146,18 +146,29 @@ __attribute__((noinline)) static uint32_t filter(const int8_t *x,const uint32_t 
     uint32_t a=0;
 #if defined(__arm__) && !defined(__APPLE__)
     /* Fetch three consecutive ROM coefficients with one LDM, and put
-     * the signed byte in Rs so ARM7 multiply terminates early. */
-    unsigned groups=11,tmp;
+     * the signed byte in Rs so ARM7 multiply terminates early.
+     * Five six-tap iterations plus the final three reduce branch overhead. */
+    unsigned groups=5,tmp;
     __asm__ volatile(
-        "1: ldmia %[f]!, {r4-r6}\n"
+        "1:\n"
+        ".rept 2\n"
+        "ldmia %[f]!, {r4-r6}\n"
         "ldrsb %[tmp], [%[x]], #1\n"
         "mla %[a], r4, %[tmp], %[a]\n"
         "ldrsb %[tmp], [%[x]], #1\n"
         "mla %[a], r5, %[tmp], %[a]\n"
         "ldrsb %[tmp], [%[x]], #1\n"
         "mla %[a], r6, %[tmp], %[a]\n"
+        ".endr\n"
         "subs %[groups], %[groups], #1\n"
-        "bne 1b"
+        "bne 1b\n"
+        "ldmia %[f]!, {r4-r6}\n"
+        "ldrsb %[tmp], [%[x]], #1\n"
+        "mla %[a], r4, %[tmp], %[a]\n"
+        "ldrsb %[tmp], [%[x]], #1\n"
+        "mla %[a], r5, %[tmp], %[a]\n"
+        "ldrsb %[tmp], [%[x]], #1\n"
+        "mla %[a], r6, %[tmp], %[a]"
         : [f] "+&r"(f),[x] "+&r"(x),[a] "+&r"(a),[groups] "+&r"(groups),[tmp] "=&r"(tmp)
         : : "r4","r5","r6","cc","memory");
 #else

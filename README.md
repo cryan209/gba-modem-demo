@@ -1290,3 +1290,26 @@ not a measured battery-life or power claim on physical hardware.
 Use `DMA_HALT=0` for the DMA polling fallback, or `AUDIO_DMA=0`
 for the original direct FIFO path. `make test-dma` compares all three
 builds and checks actual speaker samples.
+
+## Bit-exact ARM7 DSP hot-loop tuning (v0.25.2)
+
+The transmit pulse shaper uses post-indexed signed halfword loads
+and a three-tap unrolled ARM7 MAC loop, keeping the coefficients in Rs.
+The 33-tap complex primary receiver executes five six-tap groups and
+the final three taps. The digital speaker path uses a 128-entry exact
+G.711 magnitude table (all 256 signed codewords tested). Neither the
+coefficients nor the monitor resampling/filtering have changed.
+
+Same default negotiated call, same mGBA build and DMA/Halt configuration:
+
+| Metric | v0.25.1 | v0.25.2 |
+| --- | ---: | ---: |
+| Average 16-sample batch CPU | 55.34% | 55.12% |
+| Worst 16-sample batch CPU | 95.97% | 95.19% |
+| Mean four-sample UP TRN cycles | 6,199.9 | 6,090.7 |
+| Mean four-sample UP JA cycles | 6,074.7 | 5,973.2 |
+| Missed audio deadlines | 0 | 0 |
+
+All 1,156,676 aligned stereo capture sample values match v0.25.1,
+with no frame offset. This is a modest real workload improvement,
+not a change in protocol, acoustic fidelity or measured battery life.

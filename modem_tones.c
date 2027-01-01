@@ -349,6 +349,17 @@ static int pcm_probe(modem_tones_t *s)
     s->pcm_phase+=8000;
     return s->pcm_value;
 }
+/* Exact G.711 magnitude indexed by the complemented seven-bit label. */
+static const uint16_t ulaw_magnitude[128] GBA_ROM_SYMBOLS={
+    0,8,16,24,32,40,48,56,64,72,80,88,96,104,112,120,
+    132,148,164,180,196,212,228,244,260,276,292,308,324,340,356,372,
+    396,428,460,492,524,556,588,620,652,684,716,748,780,812,844,876,
+    924,988,1052,1116,1180,1244,1308,1372,1436,1500,1564,1628,1692,1756,1820,1884,
+    1980,2108,2236,2364,2492,2620,2748,2876,3004,3132,3260,3388,3516,3644,3772,3900,
+    4092,4348,4604,4860,5116,5372,5628,5884,6140,6396,6652,6908,7164,7420,7676,7932,
+    8316,8828,9340,9852,10364,10876,11388,11900,12412,12924,13436,13948,14460,14972,15484,15996,
+    16764,17788,18812,19836,20860,21884,22908,23932,24956,25980,27004,28028,29052,30076,31100,32124,
+};
 static int pcm_next(modem_tones_t *s)
 {
     if(s->pcm_phase>=RATE){
@@ -357,7 +368,7 @@ static int pcm_next(modem_tones_t *s)
         s->source_crc=(s->source_crc^code)*UINT32_C(16777619);s->source_symbols++;
         if(s->stage==DIL)s->dil_crc=(s->dil_crc^code)*UINT32_C(16777619);
         unsigned u=127-(code&127);
-        int magnitude=(((u&15)*8+132)<<(u>>4))-132;
+        int magnitude=ulaw_magnitude[u];
         int linear=(code&128)?magnitude:-magnitude;
         /* Conservative speaker-monitor smoothing (3-tap unity-gain FIR).
          * Keep the source DS0 stream untouched and preserve DIL's dynamic
@@ -480,12 +491,34 @@ static int shaped_next(modem_tones_t *s)
     unsigned phase=s->symbol_phase>>7;
     const int16_t *coeff=info?rrc_cc[phase]:rrc_primary[phase];
     int32_t re=0,im=0;
+#if defined(__arm__) && !defined(__APPLE__)
+    /* Post-index both input streams and unroll three taps;
+     * put the coefficient in Rs for ARM7 early multiplier termination. */
+    const int16_t *iq=&s->hist.iq[0][0];
+    unsigned groups=info?3:7;
+    int k,x;
+    __asm__ volatile(
+        "1:\n"
+        ".rept 3\n"
+        "ldrsh %[k], [%[coeff]], #2\n"
+        "ldrsh %[x], [%[iq]], #2\n"
+        "mla %[re], %[x], %[k], %[re]\n"
+        "ldrsh %[x], [%[iq]], #2\n"
+        "mla %[im], %[x], %[k], %[im]\n"
+        ".endr\n"
+        "subs %[groups], %[groups], #1\n"
+        "bne 1b"
+        : [coeff] "+&r"(coeff), [iq] "+&r"(iq), [groups] "+&r"(groups),
+          [re] "+&r"(re), [im] "+&r"(im), [k] "=&r"(k), [x] "=&r"(x)
+        : : "cc","memory");
+#else
     for(unsigned j=0;j<n;j+=3){
         int k=coeff[j],k1=coeff[j+1],k2=coeff[j+2];
         re+=s->hist.iq[j][0]*k;im+=s->hist.iq[j][1]*k;
         re+=s->hist.iq[j+1][0]*k1;im+=s->hist.iq[j+1][1]*k1;
         re+=s->hist.iq[j+2][0]*k2;im+=s->hist.iq[j+2][1]*k2;
     }
+#endif
     s->symbol_phase+=info?600:3200;
     uint32_t p=s->phase;
     uint32_t step=info?STEP(s->stage==INFO_A0||s->stage==INFO_A1?2400:1200)

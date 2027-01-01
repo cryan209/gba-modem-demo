@@ -43,6 +43,12 @@ static void slow_frame(modem_tones_t *s)
 }
 int main(void)
 {
+    for(unsigned code=0;code<256;code++){
+        unsigned u=127-(code&127);
+        int magnitude=(((u&15)*8+132)<<(u>>4))-132;
+        assert(ulaw_magnitude[u]==magnitude);
+    }
+    puts("All 256 G.711 mu-law codewords: exact lookup magnitudes");
     modem_tones_t fast={0},slow={0};
     for(unsigned i=0;i<4096;i++){
         unsigned seed=random32()&0x7fffff;
