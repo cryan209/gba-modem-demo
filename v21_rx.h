@@ -9,10 +9,18 @@ typedef struct {
     int32_t i0,q0,i1,q1;
     unsigned active,silence,run,slot,byte,frame_pos,frame_len;
     unsigned high;
-    uint8_t frame[8];
+    uint8_t frame[8],last_menu[8];
     uint32_t shift,valid_bits,bit_count,bit_crc,byte_count,byte_crc;
-    unsigned ci,cm,jm,cj;
+    unsigned ci,cm,jm,cj,menu_matches,last_ci;
 } v21_rx_t;
 void v21_rx_init(v21_rx_t *s,unsigned high);
 void v21_rx_push(v21_rx_t *s,int8_t sample);
+unsigned v21_v90_offer(const v21_rx_t *s,unsigned pcm_role);
+typedef struct {
+    uint32_t phase,energy;
+    int32_t i,q;
+    unsigned count,consecutive,detected;
+} answer_tone_rx_t;
+void answer_tone_init(answer_tone_rx_t *s);
+void answer_tone_push(answer_tone_rx_t *s,int8_t x);
 #endif

@@ -86,6 +86,29 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<8192;i++)v21_rx_push(&rx,(int8_t)lrint(65*sin(TAU*2100*i/RATE)));
         if(rx.ci||rx.cm||rx.jm||rx.cj||rx.byte_count)return 3;
     }
+    /* Capability/role and two identical menus are checked on actual
+     * recovered arbitrary PCM input, not on the transmit fixture. */
+    for(unsigned high=0;high<2;high++){
+        v21_rx_t rx;
+        uint8_t menu[8]={0xe0,0xc1,0x65,0x10,0x10,0x2a,high?0x47:0x27,0x8d},bits[90];
+        unsigned n=make_frame(bits,menu,8,0);
+        v21_rx_init(&rx,high);
+        simulate(&rx,bits,n,65,.5,4,0);
+        if(v21_v90_offer(&rx,high?2:1))return 6; /* one menu insufficient */
+        simulate(&rx,bits,n,65,.9,5,0);
+        if(!v21_v90_offer(&rx,high?2:1)||v21_v90_offer(&rx,high?1:2))return 7;
+        menu[2]&=~0x20; /* omit V.90 */
+        n=make_frame(bits,menu,8,0);
+        simulate(&rx,bits,n,65,1.0,10,0);simulate(&rx,bits,n,65,1.1,11,0);
+        if(rx.menu_matches<2||v21_v90_offer(&rx,high?2:1))return 8;
+    }
+    for(unsigned tone=0;tone<4;tone++){
+        unsigned hz=(const unsigned[]){2100,1650,1850,980}[tone];
+        answer_tone_rx_t rx;answer_tone_init(&rx);
+        for(unsigned i=0;i<1024;i++)answer_tone_push(&rx,(int8_t)lrint(65*sin(TAU*hz*i/RATE)));
+        if(rx.detected!=(tone==0))return 9;
+    }
+    printf("V.21 capability, matching-menu, PCM role, and answer-tone controls PASS\n");
     printf("V.21 RX independent synthesized input: %u randomized payload/phase/amplitude cases and four negative controls PASS\n",cases);
     return 0;
 }

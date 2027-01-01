@@ -1,6 +1,7 @@
 #ifndef GBA_DUPLEX_CALL_H
 #define GBA_DUPLEX_CALL_H
 #include "modem_tones.h"
+#include "v21_rx.h"
 typedef struct {
     uint32_t start,end;
     unsigned stage;
@@ -15,6 +16,12 @@ typedef struct {
     uint32_t t,end,overlap_samples;
     unsigned stage;
     uint32_t source_symbols,source_crc,up_symbols,up_crc,dil_crc;
+    v21_rx_t rx_low,rx_high;
+#ifdef GBA_NEGOTIATE
+    answer_tone_rx_t tone;
+    uint32_t v8_end;
+    unsigned caller_v8,answer_v8,v8_result,mute;
+#endif
 } duplex_call_t;
 void duplex_reset(duplex_call_t *s);
 void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right);

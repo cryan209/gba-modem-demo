@@ -34,7 +34,7 @@ typedef struct {
     uint32_t source_symbols, source_crc, up_symbols, up_crc, dil_crc, overlap;
     uint32_t cycles_total, blocks, cycles_max, ui_updates, left_level, right_level, cpu_percent;
     uint32_t rx_low_bits,rx_low_crc,rx_high_bits,rx_high_crc,rx_low_bytes,rx_low_byte_crc,rx_high_bytes,rx_high_byte_crc;
-    uint32_t rx_ci,rx_cm,rx_jm,rx_cj;
+    uint32_t rx_ci,rx_cm,rx_jm,rx_cj,v8_result;
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -42,7 +42,7 @@ static demo_t tones;
 static unsigned meter_left,meter_right,meter_blocks,meter_cycles;
 static unsigned shown_left,shown_right,shown_cpu,shown_pct;
 static unsigned panel_pending;
-static v21_rx_t rx_low,rx_high;
+
 #endif
 __attribute__((section(".romtext"),noinline)) static void pixel(int x,int y,unsigned c)
 {
@@ -135,14 +135,19 @@ static void panel_update(void)
     PAL[4]=miss?PAL[0]:LIT_L;
     PAL[6]=miss?RGB(31,4,4):PAL[0];
     /* These indicators are driven solely by received FSK payload, not the script. */
-    PAL[120]=rx_low.ci?LIT_L:DIM; PAL[121]=rx_low.cm?LIT_L:DIM;
-    PAL[122]=rx_high.jm?LIT_R:DIM; PAL[123]=rx_low.cj?LIT_L:DIM;
-    DEBUG.rx_low_bits=rx_low.bit_count; DEBUG.rx_low_crc=rx_low.bit_crc;
-    DEBUG.rx_high_bits=rx_high.bit_count; DEBUG.rx_high_crc=rx_high.bit_crc;
-    DEBUG.rx_low_bytes=rx_low.byte_count; DEBUG.rx_low_byte_crc=rx_low.byte_crc;
-    DEBUG.rx_high_bytes=rx_high.byte_count; DEBUG.rx_high_byte_crc=rx_high.byte_crc;
-    DEBUG.rx_ci=rx_low.ci; DEBUG.rx_cm=rx_low.cm;
-    DEBUG.rx_jm=rx_high.jm; DEBUG.rx_cj=rx_low.cj;
+    PAL[120]=tones.rx_low.ci?LIT_L:DIM; PAL[121]=tones.rx_low.cm?LIT_L:DIM;
+    PAL[122]=tones.rx_high.jm?LIT_R:DIM; PAL[123]=tones.rx_low.cj?LIT_L:DIM;
+    DEBUG.rx_low_bits=tones.rx_low.bit_count; DEBUG.rx_low_crc=tones.rx_low.bit_crc;
+    DEBUG.rx_high_bits=tones.rx_high.bit_count; DEBUG.rx_high_crc=tones.rx_high.bit_crc;
+    DEBUG.rx_low_bytes=tones.rx_low.byte_count; DEBUG.rx_low_byte_crc=tones.rx_low.byte_crc;
+    DEBUG.rx_high_bytes=tones.rx_high.byte_count; DEBUG.rx_high_byte_crc=tones.rx_high.byte_crc;
+    DEBUG.rx_ci=tones.rx_low.ci; DEBUG.rx_cm=tones.rx_low.cm;
+    DEBUG.rx_jm=tones.rx_high.jm; DEBUG.rx_cj=tones.rx_low.cj;
+#ifdef GBA_NEGOTIATE
+    DEBUG.v8_result=tones.v8_result;
+    PAL[3]=tones.v8_result==2?RGB(31,3,3):RGB(31,23,8);
+    PAL[124]=tones.v8_result==2?RGB(31,3,3):PAL[0];
+#endif
     DEBUG.ui_updates++;DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;DEBUG.cpu_percent=shown_pct;
 }
 __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
@@ -168,7 +173,12 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     pixel(211,122,2);pixel(210,123,2);pixel(209,124,2);pixel(208,125,2);pixel(207,126,2);pixel(206,127,2);
     text(8,132,"AUDIO DEADLINES",2,1);text(110,132,"OK",4,1);text(134,132,"MISS",6,1);
     rect(199,132,7,7,4);
+    #ifdef GBA_NEGOTIATE
+    text(8,145,"A RESTART B STOP L/R MUTE",2,1);
+    text(184,145,"TIMEOUT",124,1);
+#else
     text(8,145,"A RESTART    B STOP",2,1);
+#endif
 }
 #endif
 __attribute__((section(".romtext"),noinline)) static void draw(void)
@@ -179,7 +189,11 @@ __attribute__((section(".romtext"),noinline)) static void draw(void)
     PAL[3]=RGB(31,23,8);
 #ifdef GBA_DUPLEX
     text(8,4,"BAUD MODEM",1,2);
+    #ifdef GBA_NEGOTIATE
+    text(8,22,"V.8 LIVE / V.90 SCRIPT",3,1);
+#else
     text(8,22,"V.90 STEREO / SCRIPTED",3,1);
+#endif
     draw_duplex();
 #else
     text(12,8,"BAUD MODEM",1,2);
@@ -243,7 +257,7 @@ static void reset(void)
 #ifdef GBA_DUPLEX
     meter_left=meter_right=meter_blocks=meter_cycles=0;
     shown_left=shown_right=shown_cpu=shown_pct=0;panel_pending=1;
-    v21_rx_init(&rx_low,0);v21_rx_init(&rx_high,1);
+
 #endif
     DEBUG.source_symbols=0; DEBUG.source_crc=tones.source_crc;
     DEBUG.up_symbols=0;DEBUG.up_crc=tones.up_crc;DEBUG.dil_crc=tones.dil_crc;DEBUG.overlap=0;
@@ -285,14 +299,7 @@ void gba_main(void)
             int8_t x=0,y=0;
             if(tones.stage!=DONE) {
                 demo_next(&tones,&x,&y);
-#ifdef GBA_DUPLEX
-                /* Monitor both internal line samples throughout the entire
-                 * V.8 interval. The receiver never gets a tone stage, bit
-                 * boundary, expected payload or transmit oscillator phase. */
-                if(tones.t>tones.caller.e[1].end&&(tones.stage<=CJ||tones.stage==CI)){
-                    v21_rx_push(&rx_low,x);v21_rx_push(&rx_high,y);
-                }
-#endif
+
                 crc=(crc^(uint8_t)x)*UINT32_C(16777619);
                 produced++;
                 unsigned peak=(unsigned)(x<0?-(int)x:x);
@@ -324,6 +331,12 @@ void gba_main(void)
         DEBUG.up_symbols=tones.up_symbols;DEBUG.up_crc=tones.up_crc;DEBUG.dil_crc=tones.dil_crc;
         if(tones.stage!=DEBUG.stage) status(tones.stage);
         unsigned keys=(~KEYINPUT)&3;
+#ifdef GBA_NEGOTIATE
+        /* Hold L/R to mute only the corresponding receiver, not speaker
+         * audio. Useful for demonstrating closed-loop failure. */
+        unsigned held=(~KEYINPUT)&0x300;
+        tones.mute=((held>>9)&1)|((held>>7)&2);
+#endif
         if((keys&1) && !(previous_keys&1)) reset();
         if((keys&2) && !(previous_keys&2)) { tones.stage=DONE; status(DONE); }
         previous_keys=keys;

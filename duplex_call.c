@@ -10,22 +10,12 @@ static uint32_t add(call_lane_t *lane,unsigned stage,uint32_t at,uint32_t durati
 }
 #define A(stage,time) add(a,stage,time,stage_samples[stage])
 #define D(stage,time) add(d,stage,time,stage_samples[stage])
-void duplex_reset(duplex_call_t *s)
+/* Preserve the validated phase 2–4 synthesis after a negotiated V.8.
+ * Only the start time of this later, still-scripted schedule changes. */
+static void schedule_phase2(duplex_call_t *s,uint32_t t)
 {
     call_lane_t *a=&s->caller,*d=&s->answer;
-    a->count=a->index=d->count=d->index=0;
-    tones_reset(&a->m);tones_reset(&d->m);
-    tones_enter(&a->m,DONE);tones_enter(&d->m,DONE);
-    uint32_t t=A(DIAL,0);
-    t=A(DIGITS,t)+MS(900);
-    /* V.8: four actual CI frames; answer tone begins during the burst. */
-    A(CI,t);t+=MS(200);
-    /* The answerer stays on ANSam over the first part of CM. */
-    uint32_t a_end=A(CM,t+MS(2200));
-    uint32_t d_end=D(ANSAM,t);
-    d_end=D(JM,d_end+MS(30));
-    t=A(CJ,d_end-MS(100));
-    (void)a_end;
+    uint32_t a_end,d_end;
     /* Phase 2: each endpoint's control-channel messages overlap. The
      * two probing intervals are separated, as in a real exchange. */
     t+=MS(80);
@@ -66,10 +56,80 @@ void duplex_reset(duplex_call_t *s)
     d_end=D(ED,t);d_end=D(B1D,d_end);d_end=D(DATA,d_end);
     a_end=A(UP_E,t);a_end=A(UP_B1,a_end);a_end=A(UP_DATA,a_end);
     s->end=(a_end>d_end?a_end:d_end)+MS(500);
+}
+
+void duplex_reset(duplex_call_t *s)
+{
+    call_lane_t *a=&s->caller,*d=&s->answer;
+    a->count=a->index=d->count=d->index=0;
+    tones_reset(&a->m);tones_reset(&d->m);
+    tones_enter(&a->m,DONE);tones_enter(&d->m,DONE);
+    uint32_t t=A(DIAL,0);
+    t=A(DIGITS,t)+MS(900);
+    A(CI,t);
+    v21_rx_init(&s->rx_low,0);v21_rx_init(&s->rx_high,1);
+#ifdef GBA_NEGOTIATE
+    answer_tone_init(&s->tone);
+    s->caller_v8=s->answer_v8=s->v8_result=s->mute=0;
+    s->v8_end=UINT32_MAX;
+    s->end=t+MS(12000);
+#else
+    t+=MS(200);
+    A(CM,t+MS(2200));
+    uint32_t d_end=D(ANSAM,t);
+    d_end=D(JM,d_end+MS(30));
+    t=A(CJ,d_end-MS(100));
+    schedule_phase2(s,t);
+#endif
     s->t=0;s->stage=DIAL;s->overlap_samples=0;
     s->source_symbols=0;s->up_symbols=0;
     s->source_crc=d->m.source_crc;s->dil_crc=d->m.dil_crc;s->up_crc=a->m.up_crc;
 }
+
+#ifdef GBA_NEGOTIATE
+/* Both controllers are driven by decoded receive information. The only
+ * timers are pacing/guard intervals, message boundary alignment and
+ * timeout. The menus format the existing fixed V.90 offer. */
+static uint32_t finish_menu(call_event_t *e,uint32_t now)
+{
+    uint32_t end=e->start+MS(300);
+    while(end<=now)end+=MS(300);
+    e->end=end;
+    return end;
+}
+static void negotiate(duplex_call_t *s,int8_t left,int8_t right)
+{
+    call_lane_t *a=&s->caller,*d=&s->answer;
+    uint32_t now=s->t;
+    /* Fault injection is only exposed by the host regression. */
+    v21_rx_push(&s->rx_low,(s->mute&1)?0:left);
+    v21_rx_push(&s->rx_high,(s->mute&2)?0:right);
+    if(!s->caller_v8)answer_tone_push(&s->tone,(s->mute&2)?0:right);
+    if(s->v8_result)return;
+    if(s->answer_v8==0 && s->rx_low.ci && s->rx_low.last_ci==0xc1){
+        add(d,ANSAM,now+MS(20),MS(9000));s->answer_v8=1;
+    }
+    if(s->caller_v8==0 && s->tone.detected){
+        uint32_t start=now+MS(1900);
+        if(start<a->e[2].end+MS(30))start=a->e[2].end+MS(30);
+        add(a,CM,start,MS(9000));s->caller_v8=1;
+    }
+    if(s->answer_v8==1 && v21_v90_offer(&s->rx_low,1) && s->rx_low.cm>=2){
+        d->e[0].end=now+1;
+        add(d,JM,now+MS(31),MS(9000));s->answer_v8=2;
+    }
+    if(s->caller_v8==1 && v21_v90_offer(&s->rx_high,2) && s->rx_high.jm>=2){
+        uint32_t end=finish_menu(&a->e[3],now);
+        A(CJ,end+MS(20));s->caller_v8=2;
+    }
+    if(s->answer_v8==2 && s->caller_v8==2 && s->rx_low.cj){
+        uint32_t end=finish_menu(&d->e[1],now);
+        if(end<a->e[4].end)end=a->e[4].end;
+        s->v8_end=end;s->v8_result=1;
+        schedule_phase2(s,end);
+    }
+}
+#endif
 static int8_t lane_sample(call_lane_t *lane,uint32_t t,unsigned *active)
 {
     while(lane->index<lane->count&&t>=lane->e[lane->index].end){
@@ -85,7 +145,12 @@ static int8_t lane_sample(call_lane_t *lane,uint32_t t,unsigned *active)
 void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
 {
     *left=*right=0;
-    if(s->t>=s->end){s->stage=DONE;return;}
+    if(s->t>=s->end){
+#ifdef GBA_NEGOTIATE
+        if(!s->v8_result)s->v8_result=2;
+#endif
+        s->stage=DONE;return;
+    }
     unsigned a,d;
     *left=lane_sample(&s->caller,s->t,&a);
     *right=lane_sample(&s->answer,s->t,&d);
@@ -95,6 +160,15 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
     else if(a)s->stage=s->caller.m.stage;
     else if(d)s->stage=s->answer.m.stage;
     else if(s->t>s->end-MS(500))s->stage=CONNECTED;
+    if(s->t>s->caller.e[1].end){
+#ifdef GBA_NEGOTIATE
+        if(s->t<=s->v8_end)negotiate(s,*left,*right);
+#else
+        if(s->stage<=CJ||s->stage==CI){
+            v21_rx_push(&s->rx_low,*left);v21_rx_push(&s->rx_high,*right);
+        }
+#endif
+    }
     s->source_symbols=s->answer.m.source_symbols;s->source_crc=s->answer.m.source_crc;
     s->up_symbols=s->caller.m.up_symbols;s->up_crc=s->caller.m.up_crc;
     s->dil_crc=s->answer.m.dil_crc;

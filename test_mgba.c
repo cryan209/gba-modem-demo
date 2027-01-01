@@ -131,11 +131,28 @@ int main(int argc,char **argv) {
            read32(core,20),read32(core,21),read32(core,22),read32(core,23),
            read32(core,24),read32(core,25),read32(core,26),read32(core,27));
     printf("Decoded V.8: CI=%u CM=%u JM=%u CJ=%u\n",read32(core,28),read32(core,29),read32(core,30),read32(core,31));
+#ifdef GBA_NEGOTIATE
+    printf("Receiver-driven V.8 result %u, origin %u answer %u, phase 2 starts %u\n",
+           read32(core,32),host.caller_v8,host.answer_v8,host.caller.e[5].start);
+    oracle_ok &= host.v8_result==1 && read32(core,32)==1 &&
+                 host.rx_low.ci==4 && host.rx_low.cm==5 && host.rx_high.jm==4 && host.rx_low.cj==1 &&
+                 host.rx_low.bit_count==600 && host.rx_low.bit_crc==0xfe6e252a &&
+                 host.rx_high.bit_count==360 && host.rx_high.bit_crc==0x7a1f5955 &&
+                 host.rx_low.byte_count==48 && host.rx_low.byte_crc==0x5d4e58ac &&
+                 host.rx_high.byte_count==32 && host.rx_high.byte_crc==0xf4836de5 &&
+                 read32(core,20)==host.rx_low.bit_count && read32(core,21)==host.rx_low.bit_crc &&
+                 read32(core,22)==host.rx_high.bit_count && read32(core,23)==host.rx_high.bit_crc &&
+                 read32(core,24)==host.rx_low.byte_count && read32(core,25)==host.rx_low.byte_crc &&
+                 read32(core,26)==host.rx_high.byte_count && read32(core,27)==host.rx_high.byte_crc &&
+                 read32(core,28)==host.rx_low.ci && read32(core,29)==host.rx_low.cm &&
+                 read32(core,30)==host.rx_high.jm && read32(core,31)==host.rx_low.cj;
+#else
     oracle_ok &= read32(core,20)==420 && read32(core,21)==0xbf6a621a &&
                  read32(core,22)==270 && read32(core,23)==0xd6ac149c &&
                  read32(core,24)==32 && read32(core,25)==0x5e62a138 &&
                  read32(core,26)==24 && read32(core,27)==0x91f8b979 &&
                  read32(core,28)==4 && read32(core,29)==3 && read32(core,30)==3 && read32(core,31)==1;
+#endif
     /* Check the actual four RX indicator palette entries at end of call. */
     for(unsigned j=0;j<4;j++)
         oracle_ok &= core->busRead16(core,0x05000000+2*(120+j))==
@@ -170,11 +187,35 @@ int main(int argc,char **argv) {
        && read32(core,9)==host.up_symbols && read32(core,10)==host.up_crc
        && read32(core,11)==host.dil_crc;
 #ifdef GBA_DUPLEX
+#ifdef GBA_NEGOTIATE
+    ok &= read32(core,20)==host.rx_low.bit_count && read32(core,21)==host.rx_low.bit_crc &&
+          read32(core,22)==host.rx_high.bit_count && read32(core,23)==host.rx_high.bit_crc &&
+          read32(core,32)==1;
+#else
     ok &= read32(core,20)==420 && read32(core,21)==0xbf6a621a &&
           read32(core,22)==270 && read32(core,23)==0xd6ac149c &&
           read32(core,28)==4 && read32(core,29)==3 && read32(core,30)==3 && read32(core,31)==1;
 #endif
+#endif
     printf("A restart / B stop / full repeat: %s\n",ok?"PASS":"FAIL");
+#ifdef GBA_NEGOTIATE
+    /* Actual ROM negative controls: hold either shoulder button, so the
+     * corresponding receiver is muted but the other endpoint sends normally. */
+    for(unsigned held=0x100;held<=0x200;held<<=1){
+        core->reset(core);core->setKeys(core,held);
+        for(unsigned i=0;i<1200;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+            if(read32(core,0)==0x42415544 && read32(core,32)==2)break;
+        }
+        int fail_ok=read32(core,32)==2 && read32(core,3)==DONE && read32(core,7)==0 &&
+                    read32(core,9)==0 && read32(core,4)==0 &&
+                    read32(core,29)==0 && read32(core,30)==0;
+        printf("ARM closed-loop %s RX muted: V.8 timeout, no phase 2: %s\n",held==0x100?"high":"low",fail_ok?"PASS":"FAIL");
+        ok &= fail_ok;
+    }
+    core->setKeys(core,0);
+#endif
     core->deinit(core);free(video);
     return ok?0:1;
 }

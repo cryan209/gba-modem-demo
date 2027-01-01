@@ -16,7 +16,7 @@ void v21_rx_init(v21_rx_t *s,unsigned high)
     s->step0=(high?1850u:1180u)<<19;
     s->step1=(high?1650u:980u)<<19;
     s->bit_count=s->byte_count=0;s->bit_crc=s->byte_crc=UINT32_C(2166136261);
-    s->ci=s->cm=s->jm=s->cj=0;
+    s->ci=s->cm=s->jm=s->cj=s->menu_matches=s->last_ci=0;
 }
 static void accept_byte(v21_rx_t *s,unsigned byte)
 {
@@ -32,9 +32,16 @@ static void accept_byte(v21_rx_t *s,unsigned byte)
         for(unsigned i=0;i<s->frame_len;i++){
             s->byte_crc=(s->byte_crc^s->frame[i])*FNV;s->byte_count++;
         }
-        if(s->frame_len==2)s->ci++;
-        else if(s->high)s->jm++;
-        else s->cm++;
+        if(s->frame_len==2){s->ci++;s->last_ci=s->frame[1];}
+        else {
+            unsigned match=s->menu_matches!=0;
+            for(unsigned i=0;i<8;i++){
+                if(match&&s->last_menu[i]!=s->frame[i])match=0;
+                s->last_menu[i]=s->frame[i];
+            }
+            s->menu_matches=match?s->menu_matches+1:1;
+            if(s->high)s->jm++;else s->cm++;
+        }
         s->frame_pos=s->frame_len=0;
     }
 }
@@ -81,4 +88,41 @@ void v21_rx_push(v21_rx_t *s,int8_t x)
         receive_bit(s,e1>e0);
     else {s->run=s->slot=s->frame_pos=s->frame_len=0;s->shift=s->valid_bits=0;}
     s->i0=s->q0=s->i1=s->q1=0;s->energy=0;
+}
+
+/* Validate this demo's eight-octet V-series data menu. V.8 modulation
+ * octet tag 5 has V.90 at bit 5, V.34 at bit 6; PCM availability tag 7
+ * has analogue (1) or digital (2) in the top three bits. Require two
+ * identical decoded menus and the opposite PCM role. This is not a
+ * generic variable-length V.8 menu capability parser. */
+unsigned v21_v90_offer(const v21_rx_t *s,unsigned pcm_role)
+{
+    const uint8_t *m=s->last_menu;
+    return s->menu_matches>=2 && m[0]==0xe0 && m[1]==0xc1 &&
+           (m[2]&0x7f)==0x65 && (m[6]&0x1f)==7 &&
+           ((m[6]>>5)&pcm_role)!=0;
+}
+
+/* Narrowband 2100 Hz answer-tone detector. Eight consecutive 64-sample
+ * coherent energy windows assert carrier; no transmit-state input.
+ * This detects the tone, not the ANSam modulation/reversal semantics. */
+void answer_tone_init(answer_tone_rx_t *s)
+{
+    s->phase=s->energy=s->count=s->consecutive=s->detected=0;
+    s->i=s->q=0;
+}
+void answer_tone_push(answer_tone_rx_t *s,int8_t x)
+{
+    if(s->detected)return;
+    unsigned a=s->phase>>26;
+    s->phase+=2100u<<19;
+    s->i+=x*sin64[(a+16)&63];s->q+=x*sin64[a];s->energy+=x*x;
+    if(++s->count==64){
+        int i=s->i>>7,q=s->q>>7;
+        unsigned p=(unsigned)(i*i+q*q);
+        if(s->energy>1024&&p>17*s->energy){
+            if(++s->consecutive>=8)s->detected=1;
+        }else s->consecutive=0;
+        s->count=s->energy=0;s->i=s->q=0;
+    }
 }

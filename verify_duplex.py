@@ -39,8 +39,11 @@ def decode(lane,stage,n,f0,f1):
     return result
 def frame(msg):
     return [1]*10+[bit for byte in msg for bit in [0]+[(byte>>i)&1 for i in range(8)]+[1]]
-cm=frame([0xe0,0xc1,0x65,0x13,0x10,0x2a,0x27,0x0d])*3
-jm=frame([0xe0,0xc1,0x65,0x10,0x10,0x2a,0x47,0x8d])*3
+def numframes(lane,stage):
+    a,b=events[lane,stage]
+    return round((b-a)*300/rate/90)
+cm=frame([0xe0,0xc1,0x65,0x13,0x10,0x2a,0x27,0x0d])*numframes(0,4)
+jm=frame([0xe0,0xc1,0x65,0x10,0x10,0x2a,0x47,0x8d])*numframes(1,5)
 cj=([0]*9+[1])*3
 ci=frame([0x00,0xc1])*4
 for lane,stage,bits,f0,f1 in ((0,55,ci,1180,980),(0,4,cm,1180,980),(1,5,jm,1850,1650),(0,6,cj,1180,980)):
@@ -50,7 +53,7 @@ a,b=events[0,4];c,d=events[1,3]
 p=max(a,c)+int(.02*rate);q=min(b,d)-int(.02*rate)
 assert q-p>rate*.4
 assert abs(amp(right[p:q],2100))>8*abs(amp(left[p:q],2100))
-print("Stereo V.8: 690/690 bits, answer tone overlaps caller CM without channel leakage")
+print(f"Stereo V.8: {len(ci+cm+jm+cj)}/{len(ci+cm+jm+cj)} bits, answer tone overlaps caller CM without channel leakage")
 # Both phase 2 channels carry real INFO messages, independently demodulate.
 fixture=(Path(__file__).parent/'protocol_fixture_4.h').read_text()
 def bits(name):
