@@ -85,6 +85,7 @@ void duplex_reset(duplex_call_t *s)
     s->primary_mask=s->primary_failed=s->pp_good=s->pp_bad=s->trn_good=s->trn_bad=0;
     s->pp_crc=s->trn_crc=0;
     s->down_index=s->down_mask=s->down_failed=0;
+    dil_rx_init(&s->dil);
     s->v8_end=UINT32_MAX;
     s->end=t+MS(12000);
 #else
@@ -306,6 +307,16 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
             if(s->info_mask==15&&s->probe_index==4&&s->sync_index<2&&s->t>(s->sync_index?s->answer.e[7].start:s->caller.e[10].start))receive_sync(s,*left,*right);
             if(!s->sync_failed&&s->sync_index==1&&s->primary_mask!=3&&s->t>s->caller.e[12].start)receive_primary(s,*left);
             if(s->sync_index==2&&s->primary_mask==3&&s->down_index<4&&s->t>s->answer.e[9].start)receive_down(s,*right);
+            if(s->down_mask==7&&s->down_index==4){
+                const call_event_t *e=&s->answer.e[12];
+                if(s->t>e->start&&s->t<=e->end){
+                    dil_rx_push(&s->dil,(s->mute&2)?0:*right);
+                    if(s->t==e->end){
+                        if(s->dil.symbols==DIL_SAMPLES&&s->dil.good==DIL_TRAIN_N&&!s->dil.bad)s->down_mask|=8;
+                        else{s->down_failed=4;s->end=s->t;s->stage=DONE;}
+                    }
+                }
+            }
         }
 #else
         if(s->stage<=CJ||s->stage==CI){

@@ -2,7 +2,7 @@
 
 A bare-metal ARM7TDMI dial-up modem sound synthesizer for the Game Boy
 Advance. The main ROM carries out receiver-driven V.8 startup followed
-by a V.90 Phase 2 INFO/probe receiver, initial Phase 3 sync/PP/TRN and downstream TRN1d/Jd/J'd reception, followed by scripted later training and simultaneous data-mode sounds.
+by a V.90 Phase 2 INFO/probe receiver, initial Phase 3 sync/PP/TRN and downstream TRN1d/Jd/J'd and DIL measurement, followed by scripted later training and simultaneous data-mode sounds.
 There are no prerecorded audio samples, no external line audio and no
 actual telephone or network connection. The stereo ROM also contains a
 live fixed-point V.21 receiver which demodulates its internal V.8 signals.
@@ -31,7 +31,7 @@ presents both sides of a simulated V.90 startup, from dial tone to
 downstream data-mode flags. Most stages are presented successively in mono, with the answer tone
 remaining audible during the initial CM and Ri continuing while CPt is
 transmitted. The original stereo monitor used a fixed schedule; the main v0.4.0 ROM
-uses actual V.8 receiver results to advance startup. From v0.13.0, all four V.90 Phase 2 INFO messages must also decode successfully before training. Since v0.15.0, probe spectra and L1/L2 power ratios are also validated, while probe timing remains locally scheduled. Since v0.16.0, initial Phase 3 S/Sbar and Sd/Sdbar require actual spectral and phase-reversal validation; PP/TRN and downstream TRN1d/Jd/J'd were added in v0.17/v0.18. Later training remains scripted. A gentle three-tap FIR on the digital speaker
+uses actual V.8 receiver results to advance startup. From v0.13.0, all four V.90 Phase 2 INFO messages must also decode successfully before training. Since v0.15.0, probe spectra and L1/L2 power ratios are also validated, while probe timing remains locally scheduled. Since v0.16.0, initial Phase 3 S/Sbar and Sd/Sdbar require actual spectral and phase-reversal validation; PP/TRN and downstream TRN1d/Jd/J'd were added in v0.17/v0.18. DIL measurement qualifies Phase 4 from v0.19; later training remains scripted. A gentle three-tap FIR on the digital speaker
 monitor and full-range DIL scaling reduce the harshness and avoid clipping;
 the DS0 codeword stream is unmodified.
 
@@ -944,3 +944,41 @@ DS0/primary source CRCs remain unchanged. ARM7/mGBA peak load is
 not tested. The receiver uses nominal
 local timing and filter-delay compensation; no claim of live physical
 telephone-line acquisition, DIL/CP/data reception or a full V.92 controller.
+
+
+## Received DIL level measurement (v0.19.0)
+
+The full-call ROM measures the signed PCM actually received during DIL,
+rather than using the sender's DS0 codeword CRC as reception evidence.
+The analogue side already knows its locally requested zero-reference,
+66-symbol-per-segment measurement descriptor (profile 4). A generated
+inverse quantizer maps each observed sample and known training/sign
+pattern through the monitor's three-tap FIR to a range of possible
+G.711 magnitudes. The first two samples in each segment are excluded
+because they contain the previous level. Intersect the remaining
+64 observations to recover each segment's admissible magnitude range.
+A segment fails if the requested training magnitude is outside the range;
+Phase 4 is blocked unless all 120 segments qualify. The new DIL-row RX
+indicator lights only when that gate passes.
+
+- ARM: 7,920 received DS0 positions, 120 qualifying ranges, zero failed
+  segments, 65 uniquely resolved levels and 55 ambiguous ranges
+  (range CRC `33b69caa`). Eight-bit monitor quantization makes several
+  low levels indistinguishable; these are explicitly **not** exact
+  received codewords. Fifteen low segments are consistent even with
+  silence; other segments prevent a muted DIL from passing.
+- Independent native V.90 and V.92 call captures: the 7,920 raw DS0
+  codewords per call match the requested sign/reference/training pattern.
+  After independent speaker-filter/hold conversion, both yield the same
+  65 unique and 55 ambiguous ranges as the ARM receiver. Twelve
+  corruption controls (constant loud, substituted level, inverted sign,
+  dropped high segment, repeated prior segment, mute) fail reception.
+  The real ARM shoulder-button mute blocks the transition to Phase 4.
+- Peak 7,183/8,192 cycles (87.68%) with zero audio deadline misses;
+  all prior receive gates and full-call audio/codeword CRCs unchanged.
+  The inverse table lives in ROM; the hot receive path stays in IWRAM.
+
+This is local, nominal-timing DIL measurement with the known measurement
+descriptor and monitor filter, not blind DIL acquisition, arbitrary
+Ja descriptors, a channel equalizer, or V.90 impairment compensation.
+Ja reception, Phase 4 and full V.90 data reception remain outstanding.

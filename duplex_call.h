@@ -8,6 +8,7 @@
 #include "sync_rx.h"
 #include "primary_rx.h"
 #include "pcm_train_rx.h"
+#include "dil_rx.h"
 #endif
 typedef struct {
     uint32_t start,end;
@@ -38,6 +39,7 @@ typedef struct {
     unsigned pp_good,pp_bad,trn_good,trn_bad;
     uint32_t pp_crc,trn_crc;
     unsigned down_index,down_mask,down_failed;
+    dil_rx_t dil;
 #endif
 } duplex_call_t;
 void duplex_reset(duplex_call_t *s);

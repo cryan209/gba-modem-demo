@@ -48,7 +48,7 @@ int main(void)
 {
     demo_t normal,s;run(&normal,0);
     if(normal.v8_result!=1 || normal.rx_low.ci!=4 || normal.rx_low.cm<2 ||
-       normal.down_mask!=7||normal.down.trn_good!=20004||normal.down.trn_bad||normal.down.frames!=8||normal.down.frame_bad||normal.down.prime_good!=12||normal.down.prime_bad||normal.primary_mask!=3||normal.pp_good!=200||normal.pp_bad||normal.trn_good!=4000||normal.trn_bad||normal.sync_mask!=15||normal.probe_mask!=15||normal.info_mask!=15 || normal.rx_high.jm<2 || normal.rx_low.cj!=1 || !normal.source_symbols)return 1;
+       normal.down_mask!=15||normal.dil.good!=120||normal.dil.bad||normal.dil.exact!=65||normal.dil.ambiguous!=55||normal.down.trn_good!=20004||normal.down.trn_bad||normal.down.frames!=8||normal.down.frame_bad||normal.down.prime_good!=12||normal.down.prime_bad||normal.primary_mask!=3||normal.pp_good!=200||normal.pp_bad||normal.trn_good!=4000||normal.trn_bad||normal.sync_mask!=15||normal.probe_mask!=15||normal.info_mask!=15 || normal.rx_high.jm<2 || normal.rx_low.cj!=1 || !normal.source_symbols)return 1;
     for(unsigned i=1;i<=5;i++){
         run(&s,i);
         unsigned expect_answer=(i<=1)?0:(i<=3)?1:2;
@@ -89,11 +89,12 @@ int main(void)
         printf("Missing primary training %u: following stage blocked PASS\n",k);
     }
     printf("PP %u/%u symbols, TRN %u/%u decoded one bits\n",normal.pp_good,normal.pp_bad,normal.trn_good,normal.trn_bad);
-    for(unsigned k=0;k<3;k++){
+    for(unsigned k=0;k<4;k++){
         run(&s,21+k);
         if(s.down_failed!=k+1||s.down_mask!=(1u<<k)-1)return 8;
         printf("Missing downstream training %u: following phase blocked PASS\n",k);
     }
     printf("Downstream TRN %u, Jd %u CRC valid, Jd prime %u zero bits\n",normal.down.trn_good,normal.down.frames,normal.down.prime_good);
+    printf("DIL %u good, %u bad, %u exact, %u ambiguous, %u samples, CRC %08x\n",normal.dil.good,normal.dil.bad,normal.dil.exact,normal.dil.ambiguous,normal.dil.symbols,normal.dil.range_crc);
     return 0;
 }

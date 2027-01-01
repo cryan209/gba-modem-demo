@@ -43,6 +43,7 @@ typedef struct {
     uint32_t sync_mask,sync_failed;
     uint32_t primary_mask,primary_failed,pp_good,pp_bad,trn_good,trn_bad,pp_crc,trn_crc;
     uint32_t down_mask,down_failed,trnd_good,trnd_bad,jd_frames,jd_bad,jdp_good,jdp_bad,jd_mask,jd_params,trnd_crc,jd_crc;
+    uint32_t dil_good,dil_bad,dil_exact,dil_ambiguous,dil_range_crc,dil_received;
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -211,7 +212,10 @@ static void panel_update(void)
         DEBUG.jdp_good=DEBUG.jdp_bad=DEBUG.jd_mask=DEBUG.jd_params=0;
         DEBUG.trnd_crc=DEBUG.jd_crc=0;
     }
-    for(unsigned n=0;n<3;n++)PAL[139+n]=(tones.down_mask&(1u<<n))?LIT_R:DIM;
+    for(unsigned n=0;n<4;n++)PAL[139+n]=(tones.down_mask&(1u<<n))?LIT_R:DIM;
+    DEBUG.dil_good=tones.dil.good;DEBUG.dil_bad=tones.dil.bad;
+    DEBUG.dil_exact=tones.dil.exact;DEBUG.dil_ambiguous=tones.dil.ambiguous;
+    DEBUG.dil_range_crc=tones.dil.range_crc;DEBUG.dil_received=tones.dil.symbols;
     for(unsigned n=0;n<4;n++)PAL[133+n]=(tones.sync_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
     for(unsigned n=0;n<4;n++){
         if(tones.probe_mask&(1u<<n)){DEBUG.probe_energy[n]=tones.probes[n].signal;DEBUG.probe_notches[n]=tones.probes[n].notches;}
@@ -257,7 +261,7 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     rect(106,61,4,6,137);rect(114,61,4,6,138);
     rect(210,61,4,6,135);rect(218,61,4,6,136);
     rect(226,61,4,6,139);rect(234,61,4,6,140);
-    rect(234,69,4,6,141);
+    rect(226,69,4,6,141);rect(234,69,4,6,142);
     text(8,145,"A RESTART B STOP L/R MUTE",2,1);
     text(184,145,"TIMEOUT",124,1);
 #else
