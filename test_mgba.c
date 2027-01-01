@@ -250,6 +250,13 @@ int main(int argc,char **argv) {
     unsigned blocks=read32(core,14), cycles=read32(core,13), maximum=profile?profile_max:read32(core,15);
     printf("ARM cycle budget: %u blocks, %.2f%% average, %u/8192 worst (%.2f%%)\n",
            blocks,blocks?100.0*cycles/blocks/8192:0.0,maximum,100.0*maximum/8192);
+    if(core->busRead32(core,BASE+0x400)==0x444d4131u){
+        unsigned bursts=core->busRead32(core,BASE+0x404),work=core->busRead32(core,BASE+0x408),
+                 peak_dma=core->busRead32(core,BASE+0x40c),rearms=core->busRead32(core,BASE+0x410);
+        printf("DMA 16-sample budget: %u bursts, %.2f%% average, %u/32768 worst (%.2f%%), %u bank rearms\n",
+               bursts,bursts?100.0*work/bursts/32768:0.0,peak_dma,100.0*peak_dma/32768,rearms);
+        oracle_ok &= bursts==(count+15)/16&&peak_dma<32768&&rearms>0&&rearms<=bursts/4+1;
+    }
     oracle_ok &= blocks==(count+3)/4 && cycles>0 && maximum<8192;
 #ifdef GBA_DUPLEX
     printf("Panel: %u refreshes, %u dial-only frames, %u dual-level frames, %u dual-data phase frames\n",

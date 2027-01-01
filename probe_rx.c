@@ -33,6 +33,9 @@ void probe_rx_push(probe_rx_t *r,int sample)
     r->pos=0;
     if(++r->group==5)r->done=1;
 }
+#if defined(__arm__) && defined(GBA_AUDIO_DMA)
+__attribute__((section(".romtext"),noinline))
+#endif
 void probe_rx_result(const probe_rx_t *r,probe_result_t *out)
 {
     out->signal=out->notches=out->max=out->valid=0;out->min=UINT32_MAX;

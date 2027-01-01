@@ -167,10 +167,16 @@ exports the fixed V.34 B1 constellation fixture. `python3 gen_rrc.py`
 regenerates the two coefficient tables (CC rolloff .75; primary .12 with
 Kaiser window). The standalone GBA build doesn't link the native engine.
 
-The ARM7 generates four signed samples directly into Direct Sound A's FIFO
-per timer-1 tick. Timer 0 divides 16.777216 MHz by 2048 to give 8192 samples/s;
-timer 1 cascades every fourth sample, and the CPU polls its interrupt flag.
-There are 16 initial silent FIFO samples and no large sample buffer.
+Timer 0 divides 16.777216 MHz by 2048 to give 8192 samples/s. From v0.25,
+the main V.90 and V.8bis cartridges use hardware Direct Sound DMA (DMA1
+for FIFO A, DMA2 for FIFO B in stereo) rather than direct CPU FIFO writes.
+The ARM7 generates 16 signed samples/channel per refill, using two 64-sample
+banks per channel (256 bytes in EWRAM for stereo). A FIFO request transfers
+four words automatically; the source advances in hardware across each
+bank, and the CPU rearms at the bank boundary. Two silent DMA bursts prime
+the output before synthesis starts. The timer, live modulation, receive
+path and sample format are unchanged. The older polling output can still
+be built with `AUDIO_DMA=0`.
 The V.90 8000 DS0/s stream is held/resampled to the 8192 Hz *speaker*; this is
 not an interoperable analog line signal. Code and lookup tables fit in IWRAM,
 with 4 KiB reserved for stack; a few diagnostic words occupy EWRAM.
@@ -208,8 +214,8 @@ This is a separate two-lane GBA demo, using the measurement DIL
 (120 segments, 7,920 DS0s). The ARM7 now has two independently clocked
 transmit states: caller on Direct Sound FIFO A/left and answerer on
 FIFO B/right. The physical GBA's mono speaker mixes them; headphones or
-the mGBA stereo capture separate the directions. Four live samples per
-FIFO per interrupt interval; no prerecorded audio. The scripted
+the mGBA stereo capture separate the directions. Live samples are generated
+in 16-sample DMA batches; no prerecorded audio. The scripted
 timeline contains dial tone/DTMF, V.8 CI (four packets), ANSam and CM/JM/CJ,
 simultaneous INFO and A/B tones, alternating probes, overlapping Ja/Sd,
 2.5005 s TRN1d, the complete DIL, concurrent Ri/CPt, MP/CP, MP'/CP',
@@ -1213,3 +1219,43 @@ All downstream decoded counts and payload bytes, speaker/source CRCs
 regressions remain unchanged. The EWRAM cache changes boot time but
 not generated waveforms. Physical hardware timing, arbitrary DIL
 descriptor application, upstream CPt/CP/CP' and data RX remain.
+
+## DMA-driven Direct Sound output (v0.25.0)
+
+The previous four-sample polling loop wrote each FIFO 2,048 times per
+second. DMA1/DMA2 now perform 512 hardware refills per second per lane,
+with the CPU changing the source bank only 128 times per second. The
+16-sample generation deadline is 32,768 cycles (1.953125 ms) rather than
+four individually spaced 8,192-cycle deadlines. Telemetry and keypad
+edges are batched, while the receiver mute controls retain four-sample
+resolution. The CPU still polls DMA completion; this is not a deep-sleep
+or power-consumption benchmark.
+
+On the same default negotiated call under mGBA:
+
+| Metric | CPU FIFO polling | DMA |
+| --- | ---: | ---: |
+| Four-sample DSP/UI measured average | 54.66% | 53.75% |
+| Actual 16-sample batch peak (including most bookkeeping) | n/a | 31,407/32,768 (95.85%) |
+| Actual 16-sample batch average | n/a | 55.19% |
+| Missed audio deadlines | 0 | 0 |
+
+The old four-sample metric excludes some end-of-block bookkeeping, so
+the new batch metric is not directly comparable to it. DMA primarily
+reduces scheduling pressure and leaves a larger window for DSP work;
+it is not a large DSP speedup. With the startup offset removed, the
+mGBA output matched **1,156,676 stereo sample values exactly** against
+the polling build. Both builds produced 144,544 live sample pairs
+with identical PCM and codeword CRCs. The five menu profiles still
+decode 12,800 bytes of downstream payload each without corruption.
+The separate comparison and V.32bis live cartridges retain their
+existing audio paths.
+
+Reproduce with:
+
+```sh
+make test-dma CC_ARM=/opt/homebrew/opt/llvm/bin/clang
+make test test-ui DUPLEX=1 NEGOTIATE=1 CC_ARM=/opt/homebrew/opt/llvm/bin/clang
+```
+
+Physical GBA DMA timing and power usage have not been measured.

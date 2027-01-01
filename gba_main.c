@@ -26,6 +26,47 @@
 #define IF REG16(0x04000202)
 #define IME REG16(0x04000208)
 #define TIMER1_BIT 0x10
+#define DMA1S REG32(0x040000bc)
+#define DMA1D REG32(0x040000c0)
+#define DMA1C REG32(0x040000c4)
+#define DMA2S REG32(0x040000c8)
+#define DMA2D REG32(0x040000cc)
+#define DMA2C REG32(0x040000d0)
+#define DMA1_BIT 0x0200
+#define DMA2_BIT 0x0400
+#define FIFO_DMA_CONTROL 0xf6400004u /* enable, IRQ, special timing, 32-bit, repeat, fixed destination */
+#ifdef GBA_DUPLEX
+#define FIFO_DMA_BITS (DMA1_BIT|DMA2_BIT)
+#else
+#define FIFO_DMA_BITS DMA1_BIT
+#endif
+/* Two 64-sample banks per channel, in four 16-byte DMA quanta.
+ * Source advances in hardware; re-arm only at the end of a bank. */
+#ifdef GBA_AUDIO_DMA
+typedef struct {uint32_t magic,bursts,cycles,peak,rearms;} dma_debug_t;
+#define DMADEBUG (*(volatile dma_debug_t *)0x02000400)
+static volatile uint32_t dma_audio[2][2][16] __attribute__((aligned(4),section(".ewram")));
+static __attribute__((section(".romtext"),noinline)) void dma_arm(unsigned bank) {
+    DMA1C=0;DMA1S=(uint32_t)(uintptr_t)dma_audio[bank][0];DMA1D=0x040000a0;DMA1C=FIFO_DMA_CONTROL;
+#ifdef GBA_DUPLEX
+    DMA2C=0;DMA2S=(uint32_t)(uintptr_t)dma_audio[bank][1];DMA2D=0x040000a4;DMA2C=FIFO_DMA_CONTROL;
+#endif
+}
+static __attribute__((section(".romtext"),noinline)) unsigned dma_start(void) {
+    unsigned dma_bank=0;
+    /* Prime two known silent bursts before arming the first live buffer.
+     * This also handles an immediate refill request on the first timer tick. */
+    for(unsigned i=0;i<8;i++){dma_audio[0][0][i]=0;dma_audio[0][1][i]=0;}
+    IF=FIFO_DMA_BITS;dma_arm(dma_bank);
+    TM0D=(uint16_t)-2048;TM0C=0x80;
+    for(unsigned i=0;i<2;i++){
+        while((IF&FIFO_DMA_BITS)!=FIFO_DMA_BITS) {}
+        IF=FIFO_DMA_BITS;
+    }
+    dma_bank^=1;dma_arm(dma_bank);
+    return dma_bank;
+}
+#endif
 #define PAL ((volatile uint16_t *)0x05000000)
 #define VRAM ((volatile uint16_t *)0x06000000)
 #define RGB(r,g,b) ((uint16_t)((r)|((g)<<5)|((b)<<10)))
@@ -456,6 +497,9 @@ __attribute__((section(".romtext"),noinline))
 static void reset(void)
 {
     demo_reset(&tones);
+#ifdef GBA_AUDIO_DMA
+    DMADEBUG.magic=0x444d4131;DMADEBUG.bursts=DMADEBUG.cycles=DMADEBUG.peak=DMADEBUG.rearms=0;
+#endif
     DEBUG.produced=0; DEBUG.crc=UINT32_C(2166136261);
     DEBUG.peak=0; DEBUG.deadline_misses=0; DEBUG.repeats++;
     DEBUG.cycles_total=0;DEBUG.blocks=0;DEBUG.cycles_max=0;
@@ -691,19 +735,39 @@ void gba_main(void)
     SOUND_H=0x0b04;
 #endif
     FIFO_A=0; FIFO_A=0; FIFO_A=0; FIFO_A=0;
+#ifdef GBA_AUDIO_DMA
+    FIFO_A=0; FIFO_A=0; FIFO_A=0; FIFO_A=0;
+#ifdef GBA_DUPLEX
+    FIFO_B=0; FIFO_B=0; FIFO_B=0; FIFO_B=0;
+#endif
+    unsigned dma_bank=dma_start(),dma_slot=0;
+#else
     /* 16.777216 MHz / 2048 = 8192 Hz; timer 1 cascades every four samples.
      * IRQ flag is polled with IME disabled; one packed word per tick.
      * The FIFO's initial 16 zero samples are the only queued audio. */
     IF=TIMER1_BIT;
     TM0D=(uint16_t)-2048; TM1D=(uint16_t)-4; TM1C=0xc4; TM0C=0x80;
+#endif
     TM2D=0;TM2C=0x80; /* free-running cycle counter */
     unsigned previous_keys=0;
+#ifdef GBA_AUDIO_DMA
+    uint16_t batch_began=TM2D;
+#endif
     for(;;) {
+#ifdef GBA_AUDIO_DMA
+        uint32_t crc=DEBUG.crc,produced=DEBUG.produced,peak_block=DEBUG.peak;
+        uint32_t sum_cycles=0,active_blocks=0,max_cycles=DEBUG.cycles_max;
+        for(unsigned dma_word=0;dma_word<4;dma_word++){
+#else
         while(!(IF&TIMER1_BIT)) {}
         IF=TIMER1_BIT;
+#endif
         uint16_t began=TM2D;
         unsigned active=tones.stage!=DONE;
-        uint32_t word=0,crc=DEBUG.crc,produced=DEBUG.produced;
+        uint32_t word=0;
+#ifndef GBA_AUDIO_DMA
+        uint32_t crc=DEBUG.crc,produced=DEBUG.produced;
+#endif
         unsigned left_peak=0;
 #ifdef GBA_DUPLEX
         uint32_t word_b=0;unsigned right_peak=0;
@@ -731,17 +795,32 @@ void gba_main(void)
             word_b|=(uint32_t)(uint8_t)y<<(8*k);
 #endif
         }
-        /* Batch slow EWRAM telemetry writes once per four-sample FIFO word. */
-        DEBUG.crc=crc;DEBUG.produced=produced;
+        /* DMA builds accumulate telemetry across all four FIFO words. */
+        DEBUG.produced=produced; /* precise four-sample clock for receiver controls */
+#ifndef GBA_AUDIO_DMA
+        DEBUG.crc=crc;
+#endif
 #ifdef GBA_DUPLEX
         if(left_peak>meter_left)meter_left=left_peak;
         if(right_peak>meter_right)meter_right=right_peak;
         if(right_peak>left_peak)left_peak=right_peak;
 #endif
+#ifdef GBA_AUDIO_DMA
+        if(left_peak>peak_block)peak_block=left_peak;
+        dma_audio[dma_bank][0][dma_slot+dma_word]=word;
+#ifdef GBA_DUPLEX
+        dma_audio[dma_bank][1][dma_slot+dma_word]=word_b;
+#endif
+#else
         if(left_peak>DEBUG.peak)DEBUG.peak=left_peak;
         FIFO_A=word;
 #ifdef GBA_DUPLEX
-        FIFO_B=word_b;DEBUG.overlap=tones.overlap_samples;
+        FIFO_B=word_b;
+#endif
+#endif
+#ifndef GBA_AUDIO_DMA
+#ifdef GBA_DUPLEX
+        DEBUG.overlap=tones.overlap_samples;
 #endif
         DEBUG.source_symbols=tones.source_symbols; DEBUG.source_crc=tones.source_crc;
         DEBUG.up_symbols=tones.up_symbols;DEBUG.up_crc=tones.up_crc;DEBUG.dil_crc=tones.dil_crc;
@@ -765,6 +844,11 @@ void gba_main(void)
         if((keys&2) && !(previous_keys&2)) { tones.stage=DONE; status(DONE); }
 #endif
         previous_keys=keys;
+#endif
+#if defined(GBA_AUDIO_DMA) && defined(GBA_NEGOTIATE)
+        unsigned held=(~KEYINPUT)&0x300;
+        tones.mute=((held>>9)&1)|((held>>7)&2);
+#endif
         /* Refresh 32 times/sec, and defer palette writes when the audio
          * block is already expensive. 2048 CPU cycles is a safe UI reserve. */
 #ifdef GBA_DUPLEX
@@ -801,8 +885,47 @@ void gba_main(void)
 #ifdef GBA_DUPLEX
         meter_cycles+=elapsed;meter_blocks++;
 #endif
+#ifdef GBA_AUDIO_DMA
+        if(active){sum_cycles+=elapsed;active_blocks++;if(elapsed>max_cycles)max_cycles=elapsed;}
+        }
+        DEBUG.crc=crc;DEBUG.peak=peak_block;
+        DEBUG.cycles_total+=sum_cycles;DEBUG.blocks+=active_blocks;DEBUG.cycles_max=max_cycles;
+#ifdef GBA_DUPLEX
+        DEBUG.overlap=tones.overlap_samples;
+#endif
+        DEBUG.source_symbols=tones.source_symbols; DEBUG.source_crc=tones.source_crc;
+        DEBUG.up_symbols=tones.up_symbols;DEBUG.up_crc=tones.up_crc;DEBUG.dil_crc=tones.dil_crc;
+        if(tones.stage!=DEBUG.stage) status(tones.stage);
+        #ifdef GBA_NEGOTIATE
+        unsigned keys=(~KEYINPUT)&255;
+#else
+        unsigned keys=(~KEYINPUT)&3;
+#endif
+#ifdef GBA_NEGOTIATE
+        unsigned edge=keys&~previous_keys;
+        if(edge)ui_keys(edge);
+#else
+        if((keys&1) && !(previous_keys&1)) reset();
+        if((keys&2) && !(previous_keys&2)) { tones.stage=DONE; status(DONE); }
+#endif
+        previous_keys=keys;
+        if(active_blocks){
+            unsigned cycles=(uint16_t)(TM2D-batch_began);
+            DMADEBUG.bursts++;DMADEBUG.cycles+=cycles;
+            if(cycles>DMADEBUG.peak)DMADEBUG.peak=cycles;
+        }
+        /* If the transfer occurred before all four words were produced,
+         * record the missed hardware deadline. Both channels share timer 0. */
+        if(IF&FIFO_DMA_BITS) DEBUG.deadline_misses++;
+        while((IF&FIFO_DMA_BITS)!=FIFO_DMA_BITS) {}
+        batch_began=TM2D;IF=FIFO_DMA_BITS;
+        dma_slot+=4;
+        if(dma_slot==16){dma_slot=0;dma_bank^=1;dma_arm(dma_bank);if(active_blocks)DMADEBUG.rearms++;}
+
+#else
         if(active){DEBUG.cycles_total+=elapsed;DEBUG.blocks++;
             if(elapsed>DEBUG.cycles_max)DEBUG.cycles_max=elapsed;}
         if(IF&TIMER1_BIT) DEBUG.deadline_misses++;
+#endif
     }
 }
