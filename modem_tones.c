@@ -6,7 +6,13 @@
 #define SINE256_LINKAGE
 #endif
 #include "sine256.h"
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__) && defined(__clang__)
+#pragma clang section rodata=".romsymbols"
+#endif
 #include "protocol_fixture.h"
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__) && defined(__clang__)
+#pragma clang section rodata=""
+#endif
 #include "rrc_tables.h"
 #define STEP(hz) ((uint32_t)(hz) << 19) /* 2^32 / 8192 */
 #define HALF UINT32_C(0x80000000)

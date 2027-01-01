@@ -2,7 +2,7 @@
 
 A bare-metal ARM7TDMI dial-up modem sound synthesizer for the Game Boy
 Advance. The main ROM carries out receiver-driven V.8 startup followed
-by a V.90 Phase 2 INFO/probe receiver and scripted Phase 3–4 sequence and simultaneous data-mode sounds.
+by a V.90 Phase 2 INFO/probe receiver and initial Phase 3 sync receiver, followed by scripted later training and simultaneous data-mode sounds.
 There are no prerecorded audio samples, no external line audio and no
 actual telephone or network connection. The stereo ROM also contains a
 live fixed-point V.21 receiver which demodulates its internal V.8 signals.
@@ -31,7 +31,7 @@ presents both sides of a simulated V.90 startup, from dial tone to
 downstream data-mode flags. Most stages are presented successively in mono, with the answer tone
 remaining audible during the initial CM and Ri continuing while CPt is
 transmitted. The original stereo monitor used a fixed schedule; the main v0.4.0 ROM
-uses actual V.8 receiver results to advance startup. From v0.13.0, all four V.90 Phase 2 INFO messages must also decode successfully before training. Since v0.15.0, probe spectra and L1/L2 power ratios are also validated, while probe timing and Phases 3–4 remain scripted. A gentle three-tap FIR on the digital speaker
+uses actual V.8 receiver results to advance startup. From v0.13.0, all four V.90 Phase 2 INFO messages must also decode successfully before training. Since v0.15.0, probe spectra and L1/L2 power ratios are also validated, while probe timing remains locally scheduled. Since v0.16.0, initial Phase 3 S/Sbar and Sd/Sdbar also require actual spectral and phase-reversal validation; subsequent training remains scripted. A gentle three-tap FIR on the digital speaker
 monitor and full-range DIL scaling reduce the harshness and avoid clipping;
 the DS0 codeword stream is unmodified.
 
@@ -830,3 +830,41 @@ than adapting rate selection to the measured spectral response.
 
 The next work is actual Phase 3 training/synchronization and adaptive
 rate selection, and live V.34/V.92 controllers.
+
+## Receiver-driven initial Phase 3 synchronization (v0.16.0)
+
+The main full-call ROM now requires reception of the initial analogue
+S/S-bar and digital Sd/Sd-bar sequences before proceeding with their
+next training stages. The receiver correlates the actual signed PCM
+with two phase-continuous oscillators: the 1828.57 Hz upstream carrier
+and 3428.57 Hz alternating-symbol sideband, or the digital 1333.33 Hz
+fundamental and 4 kHz odd harmonic. It requires coherent spectral
+energy relative to total signal power, and a strong phase reversal
+with comparable power in the following short S-bar receive window.
+
+The digital third harmonic only needs comparable energy: its phase
+can rotate as the six-DS0 pattern is resampled to the speaker clock.
+The digital fundamental must reverse. Receive windows remain locally
+timed, not blind acquisition or a complete standards-compliant
+training controller. The two lamps beside each endpoint's TRAINING
+row indicate actual S and S-bar reception (Sd/Sd-bar on the answer side).
+
+- Independent phase/amplitude tests: 80 good synthetic pairs, 40
+  digital harmonic-phase controls, 440 rejected controls including
+  silence, one tone, wrong reversal, missing harmonic and random noise.
+- Actual native V.90 and V.92 answerer captures: independently located
+  the exact 384+48 DS0 Sd/Sd-bar sequence and accepted the reversal
+  in each; muting or undoing the reversal was rejected.
+- Four real ARM keypad mute cases stop before the next respective
+  training stage, with the earlier INFO and probe gates unchanged.
+  Precise instruction-clock stepping targets the short S-bar windows.
+- Original full-call PCM and native symbol CRCs unchanged. Peak
+  6778/8192 cycles (82.74%), zero missed audio deadlines in mGBA.
+  Physical hardware not tested.
+
+Cold fixture bit/coordinate tables are now kept in ROM by the ARM
+Clang build rather than copied to IWRAM. This leaves extra room for
+later synchronization and adaptive DSP. Later S/S-bar repetitions,
+PP/TRN/Ja/DIL/CP and data-mode reception remain unimplemented or
+scripted in this ROM; the V.32bis live ROM still provides actual
+14.4-kbit/s data reception.

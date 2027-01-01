@@ -5,6 +5,7 @@
 #ifdef GBA_NEGOTIATE
 #include "info_rx.h"
 #include "probe_rx.h"
+#include "sync_rx.h"
 #endif
 typedef struct {
     uint32_t start,end;
@@ -27,9 +28,10 @@ typedef struct {
     unsigned caller_v8,answer_v8,v8_result,mute;
     info_rx_t info[2];
     unsigned info_mask,info_failed;
-    probe_rx_t probe;
+    union {probe_rx_t probe;sync_rx_t sync;}; /* mutually exclusive receive stages */
     probe_result_t probes[4];
     unsigned probe_index,probe_mask,probe_failed;
+    unsigned sync_index,sync_mask,sync_failed;
 #endif
 } duplex_call_t;
 void duplex_reset(duplex_call_t *s);

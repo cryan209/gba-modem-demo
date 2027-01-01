@@ -21,9 +21,14 @@ static void run(demo_t *s,unsigned fault)
                 s->mute=(s->t>=e[n]->start&&s->t<e[n]->end)?(1u<<(n&1)):0;
             }
         }
-        if(fault>=11&&s->v8_result==1){
+        if(fault>=11&&fault<15&&s->v8_result==1){
             unsigned n=fault-11;
             const call_event_t *e[]={&s->caller.e[7],&s->caller.e[8],&s->answer.e[4],&s->answer.e[5]};
+            s->mute=(s->t>=e[n]->start&&s->t<e[n]->end)?(n<2?1:2):0;
+        }
+        if(fault>=15&&s->v8_result==1){
+            unsigned n=fault-15;
+            const call_event_t *e[]={&s->caller.e[10],&s->caller.e[11],&s->answer.e[7],&s->answer.e[8]};
             s->mute=(s->t>=e[n]->start&&s->t<e[n]->end)?(n<2?1:2):0;
         }
         int8_t x,y;demo_next(s,&x,&y);
@@ -33,7 +38,7 @@ int main(void)
 {
     demo_t normal,s;run(&normal,0);
     if(normal.v8_result!=1 || normal.rx_low.ci!=4 || normal.rx_low.cm<2 ||
-       normal.probe_mask!=15||normal.info_mask!=15 || normal.rx_high.jm<2 || normal.rx_low.cj!=1 || !normal.source_symbols)return 1;
+       normal.sync_mask!=15||normal.probe_mask!=15||normal.info_mask!=15 || normal.rx_high.jm<2 || normal.rx_low.cj!=1 || !normal.source_symbols)return 1;
     for(unsigned i=1;i<=5;i++){
         run(&s,i);
         unsigned expect_answer=(i<=1)?0:(i<=3)?1:2;
@@ -62,6 +67,11 @@ int main(void)
         run(&s,11+k);
         if(s.probe_failed!=k+1||s.probe_mask!=(1u<<k)-1||s.source_symbols||s.up_symbols)return 5;
         printf("Missing probe %u: spectral gate blocks phase 3 PASS\n",k);
+    }
+    for(unsigned k=0;k<4;k++){
+        run(&s,15+k);
+        if(s.sync_failed!=k+1||s.sync_mask!=(1u<<k)-1)return 6;
+        printf("Missing sync %u: phase 3 progression blocked PASS\n",k);
     }
     return 0;
 }

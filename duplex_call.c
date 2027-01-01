@@ -81,6 +81,7 @@ void duplex_reset(duplex_call_t *s)
     s->caller_v8=s->answer_v8=s->v8_result=s->mute=0;
     s->info_mask=s->info_failed=0;
     s->probe_index=s->probe_mask=s->probe_failed=0;
+    s->sync_index=s->sync_mask=s->sync_failed=0;
     s->v8_end=UINT32_MAX;
     s->end=t+MS(12000);
 #else
@@ -184,6 +185,27 @@ static void receive_probe(duplex_call_t *s,int8_t left,int8_t right)
     }
 }
 
+/* Initial analogue S/Sbar, then digital Sd/Sdbar. Timing is a local
+ * receive window, but a real spectral signature and its phase
+ * reversal determine whether the next stage may run. */
+__attribute__((noinline))
+static void receive_sync(duplex_call_t *s,int8_t left,int8_t right)
+{
+    unsigned lane=s->sync_index,t=s->t-1;
+    const call_event_t *e=lane?&s->answer.e[7]:&s->caller.e[10];
+    if(t<e->start)return;
+    if(t==e->start)sync_rx_init(&s->sync,lane,e->end-e->start,e[1].end-e[1].start);
+    sync_rx_push(&s->sync,(s->mute&(1u<<lane))?0:(lane?right:left));
+    if(s->sync.s)s->sync_mask|=1u<<(lane*2);
+    if(s->sync.bar)s->sync_mask|=2u<<(lane*2);
+    if(t+1==e->end&&!s->sync.s){
+        s->sync_failed=lane*2+1;s->end=s->t;s->stage=DONE;
+    }else if(t+1==e[1].end){
+        if(!s->sync.bar){s->sync_failed=lane*2+2;s->end=s->t;s->stage=DONE;}
+        else s->sync_index++;
+    }
+}
+
 #endif
 static int8_t lane_sample(call_lane_t *lane,uint32_t t,unsigned *active)
 {
@@ -221,6 +243,7 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
         else if(s->v8_result==1){
             if(s->info_mask!=15)receive_info(s,*left,*right);
             if(!s->info_failed&&s->probe_index<4&&s->t>s->caller.e[7].start)receive_probe(s,*left,*right);
+            if(s->info_mask==15&&s->probe_index==4&&s->sync_index<2&&s->t>(s->sync_index?s->answer.e[7].start:s->caller.e[10].start))receive_sync(s,*left,*right);
         }
 #else
         if(s->stage<=CJ||s->stage==CI){

@@ -1,5 +1,8 @@
 /* Tiny 5x7 upper-case display font. */
-static const uint8_t font5x7[59][5] = {
+#ifndef FONT_STORAGE
+#define FONT_STORAGE
+#endif
+static const uint8_t font5x7[59][5] FONT_STORAGE = {
     {0x00, 0x00, 0x00, 0x00, 0x00},
     {0x00, 0x00, 0x00, 0x00, 0x00},
     {0x00, 0x00, 0x00, 0x00, 0x00},

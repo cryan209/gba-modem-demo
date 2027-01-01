@@ -168,9 +168,10 @@ int main(int argc,char **argv) {
         oracle_ok &= read32(core,39+k)==host.probes[k].signal && read32(core,43+k)==host.probes[k].notches;
         oracle_ok &= core->busRead16(core,0x05000000+2*(129+k))==(k<2?(6|(31<<5)|(22<<10)):(31|(23<<5)|(8<<10)));
     }
+    for(unsigned k=0;k<4;k++)oracle_ok &= core->busRead16(core,0x05000000+2*(133+k))==(k<2?(6|(31<<5)|(22<<10)):(31|(23<<5)|(8<<10)));
     printf("Receiver-driven V.8 result %u, origin %u answer %u, phase 2 starts %u\n",
            read32(core,32),host.caller_v8,host.answer_v8,host.caller.e[5].start);
-    oracle_ok &= host.v8_result==1 && read32(core,32)==1 && host.info_mask==15 && read32(core,35)==15 && read32(core,36)==0 && host.probe_mask==15 && read32(core,37)==15 && read32(core,38)==0 &&
+    oracle_ok &= host.v8_result==1 && read32(core,32)==1 && host.info_mask==15 && read32(core,35)==15 && read32(core,36)==0 && host.probe_mask==15 && read32(core,37)==15 && read32(core,38)==0 && host.sync_mask==15 && read32(core,47)==15 && read32(core,48)==0 &&
                  host.rx_low.ci==4 && host.rx_low.cm==5 && host.rx_high.jm==4 && host.rx_low.cj==1 &&
                  host.rx_low.bit_count==600 && host.rx_low.bit_crc==0xfe6e252a &&
                  host.rx_high.bit_count==360 && host.rx_high.bit_crc==0x7a1f5955 &&
@@ -281,6 +282,27 @@ int main(int argc,char **argv) {
         int good=read32(core,32)==1 && read32(core,38)==k+1 && read32(core,37)==(1u<<k)-1 &&
             read32(core,3)==DONE && read32(core,7)==0 && read32(core,9)==0 && read32(core,4)==0;
         printf("ARM probe %u muted: phase 3 blocked %s\n",k,good?"PASS":"FAIL");ok &= good;
+    }
+    for(unsigned k=0;k<4;k++){
+        const call_event_t *e[]={&host.caller.e[10],&host.caller.e[11],&host.answer.e[7],&host.answer.e[8]};
+        core->reset(core);core->setKeys(core,0);
+        unsigned target=e[k]->start-(k&1?8:MS(10));
+        /* Sbar is shorter than a display frame. Advance the actual ARM
+         * instruction clock to the correct receive interval, after the
+         * S reference has completed but before the reversal. */
+        for(unsigned i=0;i<1400&&read32(core,1)+200<target;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+        }
+        for(unsigned i=0;i<1000000&&read32(core,1)<target;i++)core->step(core);
+        core->setKeys(core,k<2?0x200:0x100);
+        for(unsigned i=0;i<200;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+            if(read32(core,48))break;
+        }
+        int good=read32(core,48)==k+1 && read32(core,47)==(1u<<k)-1 && read32(core,3)==DONE && read32(core,4)==0;
+        printf("ARM sync %u muted: training blocked %s (mask %x fail %u)\n",k,good?"PASS":"FAIL",read32(core,47),read32(core,48));ok &= good;
     }
     core->setKeys(core,0);
 #endif
