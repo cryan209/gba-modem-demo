@@ -2,6 +2,7 @@
 #define BAUD_V32_LIVE_H
 #include "compare_audio.h"
 #include "v21_rx.h"
+#include "v32_rate_rx.h"
 enum { V32_AUTO, V32_HOLD, V32_LOOP_CI, V32_LOOP_ANS, V32_LOOP_MENU,
        V32_LOOP_CJ, V32_LOOP_AC, V32_LOOP_S, V32_LOOP_SBAR, V32_LOOP_TRN,
        V32_LOOP_R, V32_LOOP_E, V32_LOOP_B1, V32_LOOP_DATA, V32_MODES };
@@ -11,7 +12,8 @@ enum { TRACE_TX, TRACE_RX, TRACE_DET };
 #define V32_TRACE_CAP 256u
 typedef struct {
     uint32_t stamp;
-    uint8_t lane,dir,kind,n,bytes[8];
+    union { struct {uint8_t lane,dir,kind,n;}; uint32_t meta;};
+    union {uint8_t bytes[8];uint32_t packed[2];};
 } v32_trace_event_t;
 typedef struct {
     unsigned ordinal,phase,slot,byte;
@@ -38,8 +40,9 @@ typedef struct {
     v21_rx_t rx_low,rx_high;
     answer_tone_rx_t tone;
     v32_acq_rx_t ac[2],sync[2];
+    v32_rate_rx_t rate_rx[2];
     uint32_t ci_end,ans_start,ans_end,cm_start,cm_end,cj_end,jm_start,jm_end,training_start[2];
-    unsigned v8_result,acq_result,sync_result,mute;
+    unsigned v8_result,acq_result,sync_result,rate_result,mute;
     v32_tx_trace_t tx_trace[2];
     #if defined(__arm__) && !defined(__APPLE__)
     v32_trace_event_t *trace;

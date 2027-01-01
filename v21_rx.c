@@ -11,6 +11,9 @@ static void reset_burst(v21_rx_t *s)
     s->frame_pos=s->frame_len=0;s->shift=s->valid_bits=0;
 }
 #define STEP8(hz) ((uint32_t)(((uint64_t)(hz)*4294967296ULL+4000)/8000))
+#if defined(GBA_V32_LIVE) && defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 void v21_rx_init_profile(v21_rx_t *s,unsigned high,unsigned rate,unsigned menu_len)
 {
     reset_burst(s);s->high=high;
@@ -20,6 +23,9 @@ void v21_rx_init_profile(v21_rx_t *s,unsigned high,unsigned rate,unsigned menu_l
     s->bit_count=s->byte_count=0;s->bit_crc=s->byte_crc=UINT32_C(2166136261);
     s->ci=s->cm=s->jm=s->cj=s->menu_matches=s->last_ci=0;
 }
+#if defined(GBA_V32_LIVE) && defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 void v21_rx_init(v21_rx_t *s,unsigned high){v21_rx_init_profile(s,high,8192,8);}
 static void accept_byte(v21_rx_t *s,unsigned byte)
 {
@@ -98,6 +104,9 @@ void v21_rx_push(v21_rx_t *s,int8_t x)
  * has analogue (1) or digital (2) in the top three bits. Require two
  * identical decoded menus and the opposite PCM role. This is not a
  * generic variable-length V.8 menu capability parser. */
+#if defined(GBA_V32_LIVE) && defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 unsigned v21_v90_offer(const v21_rx_t *s,unsigned pcm_role)
 {
     const uint8_t *m=s->last_menu;
@@ -116,12 +125,18 @@ unsigned v21_v32bis_offer(const v21_rx_t *s){
 /* Narrowband 2100 Hz answer-tone detector. Eight consecutive 64-sample
  * coherent energy windows assert carrier; no transmit-state input.
  * This detects the tone, not the ANSam modulation/reversal semantics. */
+#if defined(GBA_V32_LIVE) && defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 void answer_tone_init_rate(answer_tone_rx_t *s,unsigned rate)
 {
     s->step=rate==8000?STEP8(2100):2100u<<19;
     s->phase=s->energy=s->count=s->consecutive=s->detected=0;
     s->i=s->q=0;
 }
+#if defined(GBA_V32_LIVE) && defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 void answer_tone_init(answer_tone_rx_t *s){answer_tone_init_rate(s,8192);}
 void answer_tone_push(answer_tone_rx_t *s,int8_t x)
 {

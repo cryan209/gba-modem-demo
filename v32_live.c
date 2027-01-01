@@ -1,7 +1,7 @@
 /* Live V.32bis transmitter. AUTO retains the native clause 6 trace.
- * HOLD uses internal V.21, A/C and S receive detectors to gate acquisition
- * and data entry. Remaining TRN/R/E sequence is scheduled. No PCM
- * recordings, external line input, or data receiver. */
+ * HOLD uses internal V.21, A/C, S and demodulated R/E to gate acquisition
+ * and data entry. TRN/R/E transmit sequence is scheduled. No PCM
+ * recordings, external line input, or QAM payload receiver. */
 #include "v32_live.h"
 #include "v32_fixture.h"
 #include "sine256.h"
@@ -30,7 +30,8 @@ void v32_lane_start(v32_lane_t *s,unsigned role){
     for(unsigned i=0;i<9;i++)s->i[i]=s->q[i]=0;
 }
 static void control_trace(v32_lane_t *s,unsigned p,unsigned shift,unsigned pair,unsigned kind){
-    if(p%4800>=8)return;
+    unsigned delay=s->test&&s->role?16:0;
+    if(p<delay||((s->test?(p-delay)%4800:p)>=8))return;
     if(!shift)s->control_word=0;
     s->control_word|=pair<<shift;
     if(shift==14){s->control_ready=1;s->control_kind=kind;}
@@ -127,13 +128,21 @@ unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
         }
     }
     if(s->train_count!=before){
-        unsigned j=at%4800;
+        unsigned delay=s->test&&s->role?16:0;
+        unsigned j=at>=delay?(s->test?(at-delay)%4800:at):8;
         if(j<8){s->trace_train[j]=(uint8_t)k;if(j==7)s->train_trace_ready=1;}
     }
     *re=k==255?0:map[k*2];*im=k==255?0:map[k*2+1];return k;
 }
 static int8_t clip(int32_t v){
     if(v>127)v=127;if(v< -127)v=-127;return (int8_t)v;
+}
+/* Keep the two FIR calls separate: ARM7 register pressure and spills
+ * in the combined unrolled I/Q filter cost more than a call. */
+__attribute__((noinline)) static int32_t tx_filter(const int16_t *x,const int16_t *c){
+    int32_t sum=0;
+    for(unsigned j=0;j<9;j++)sum+=x[j]*c[j];
+    return sum;
 }
 int8_t v32_lane_sample(v32_lane_t *s){
     /* Native V.17/32bis 8kHz bank: 2400 baud, ten fractional phases,
@@ -144,8 +153,7 @@ int8_t v32_lane_sample(v32_lane_t *s){
         s->i[8]=re;s->q[8]=im;
     }
     const int16_t *c=v32_rrc+(9-s->baud)*9;
-    int32_t i=0,q=0;
-    for(unsigned j=0;j<9;j++){i+=s->i[j]*c[j];q+=s->q[j]*c[j];}
+    int32_t i=tx_filter(s->i,c),q=tx_filter(s->q,c);
     unsigned p=s->phase>>24;s->phase+=STEP8(1800);
     int32_t mix=(i>>7)*sine256[(p+64)&255]-(q>>7)*sine256[p];
     /* -14 dBm0 native TX gain: ~4 signed speaker counts per I/Q unit. */
@@ -173,10 +181,12 @@ static v32_trace_event_t trace_buffer[V32_TRACE_CAP] __attribute__((section(".ew
 #endif
 static void trace_add(v32_live_t *s,unsigned lane,unsigned dir,unsigned kind,const uint8_t *bytes,unsigned n){
     v32_trace_event_t *e=&s->trace[s->trace_head];
-    e->stamp=s->t;e->lane=lane;e->dir=dir;e->kind=kind;e->n=n;
-    uint32_t h=s->trace_crc;
-    h=(h^s->t)*16777619u;h=(h^(lane|(dir<<8)|(kind<<16)|(n<<24)))*16777619u;
-    for(unsigned i=0;i<8;i++){e->bytes[i]=i<n?bytes[i]:0;if(i<n)h=(h^bytes[i])*16777619u;}
+    unsigned meta=lane|(dir<<8)|(kind<<16)|(n<<24);
+    uint32_t h=(s->trace_crc^s->t)*16777619u;h=(h^meta)*16777619u;
+    uint32_t lo=0,hi=0;
+    for(unsigned i=0;i<n&&i<4;i++){unsigned b=bytes[i];lo|=b<<(i*8);h=(h^b)*16777619u;}
+    for(unsigned i=4;i<n;i++){unsigned b=bytes[i];hi|=b<<((i-4)*8);h=(h^b)*16777619u;}
+    e->stamp=s->t;e->meta=meta;e->packed[0]=lo;e->packed[1]=hi;
     s->trace_crc=h;s->trace_head=(s->trace_head+1)&(V32_TRACE_CAP-1);
     if(s->trace_count<V32_TRACE_CAP)s->trace_count++;
     s->trace_total++;
@@ -249,6 +259,9 @@ static int8_t v8(v32_live_t *s,unsigned role,unsigned t){
 /* 80-sample coherent detector, independent of the transmitting DDS and
  * symbol counter. Constant A or C is centred at 1800 Hz; alternating
  * antipodal AC produces sidebands at 600 and 3000 Hz. */
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 void v32_acq_init(v32_acq_rx_t *s,unsigned alternating){
     s->phase0=s->phase1=s->phase2=s->energy=0;s->i0=s->q0=s->i1=s->q1=s->i2=s->q2=0;
     s->count=s->consecutive=s->detected=0;s->alternating=alternating;
@@ -388,6 +401,27 @@ static int8_t loop_v8(v32_live_t *s,unsigned lane,unsigned t){
     s->v8phase[lane]+=lane?(bit?STEP8(1650):STEP8(1850)):(bit?STEP8(980):STEP8(1180));
     return (int8_t)(sine256[ix]>>9);
 }
+static void rate_monitor(v32_live_t *s,unsigned laboratory){
+    for(unsigned lane=0;lane<2;lane++){
+        v32_rate_rx_t *rx=&s->rate_rx[lane];
+        if(rx->last_e||(laboratory&&s->mode==V32_LOOP_R&&rx->last_r)||
+           (!laboratory&&!s->sync[lane].detected))continue;
+        /* In independent endless lab loops, stagger acquisition of the
+         * second receiver by 80 ms to keep both timing scans from peaking
+         * in the same four-sample audio block. No TX timing is supplied. */
+        if(laboratory&&lane==1&&s->source_time<640)continue;
+        int8_t sample=lane?(s->mute&1?0:s->x):(s->mute&2?0:s->y);
+        v32_rate_rx_push(rx,sample);
+        if(rx->event){
+            uint8_t bytes[2]={(uint8_t)rx->word,(uint8_t)(rx->word>>8)};
+            trace_add(s,lane,TRACE_RX,rx->event==V32_RATE_R?TRACE_R:TRACE_E,bytes,2);
+        }
+    }
+    if(s->rate_rx[0].last_e&&s->rate_rx[1].last_e){
+        if(laboratory||((s->rate_rx[0].last_e&0x1660)==0x1000&&(s->rate_rx[1].last_e&0x1660)==0x1000))s->rate_result=1;
+        else{s->rate_result=2;s->stage=REF_END;}
+    }
+}
 static void loop_receive(v32_live_t *s){
     int8_t x=s->mute&1?0:s->x,y=s->mute&2?0:s->y;
     switch(s->mode){
@@ -399,13 +433,17 @@ static void loop_receive(v32_live_t *s){
         if(!s->ac[0].detected){v32_acq_push(&s->ac[0],y);if(s->ac[0].detected)trace_det(s,0,TRACE_AC);}
         if(!s->ac[1].detected){v32_acq_push(&s->ac[1],x);if(s->ac[1].detected)trace_det(s,1,TRACE_A);}
         break;
+    case V32_LOOP_R:case V32_LOOP_E:rate_monitor(s,1);break;
     case V32_LOOP_S:case V32_LOOP_SBAR:
         if(!s->sync[0].detected){v32_acq_push(&s->sync[0],y);if(s->sync[0].detected)trace_det(s,0,TRACE_S);}
         if(!s->sync[1].detected){v32_acq_push(&s->sync[1],x);if(s->sync[1].detected)trace_det(s,1,TRACE_S);}
         break;
-    default:break; /* No R/E, TRN or 128-QAM data decoder yet. */
+    default:break; /* No TRN or 128-QAM data decoder yet. */
     }
 }
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 void v32_live_start(v32_live_t *s,unsigned mode){
     s->mode=mode;s->stage=mode>=V32_LOOP_CI?(mode==V32_LOOP_DATA?REF_DATA:REF_TRAIN):REF_DIAL;s->t=0;s->crc=FNV;s->source_crc=FNV;s->source_count=0;
     s->frac=128;s->source_time=0;s->v8phase[0]=s->v8phase[1]=0;s->x=s->y=0;
@@ -413,7 +451,8 @@ void v32_live_start(v32_live_t *s,unsigned mode){
     s->lane[0].stream=s->lane[1].stream=!!mode;
     s->lane[0].acq_gate=s->lane[1].acq_gate=mode==V32_HOLD;
     for(unsigned i=0;i<2;i++)s->lane[i].test=mode>=V32_LOOP_AC?mode:0;
-    s->v8_result=s->acq_result=s->sync_result=s->mute=0;
+    s->v8_result=s->acq_result=s->sync_result=s->rate_result=s->mute=0;
+    v32_rate_rx_init(&s->rate_rx[0],1,mode==V32_LOOP_E);v32_rate_rx_init(&s->rate_rx[1],0,mode==V32_LOOP_E);
     #if defined(__arm__) && !defined(__APPLE__)
     s->trace=trace_buffer;
 #endif
@@ -427,7 +466,8 @@ void v32_live_start(v32_live_t *s,unsigned mode){
 }
 void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
     *a=*b=0;if(s->stage==REF_READY||s->stage==REF_END)return;
-    if(s->mode<V32_LOOP_CI&&s->t<REF_PREFIX){*a=dial(s->t);}
+    if(s->mode>=V32_LOOP_CI&&s->t<64){/* 7.8 ms on-hook setup guard */}
+    else if(s->mode<V32_LOOP_CI&&s->t<REF_PREFIX){*a=dial(s->t);}
     else {
         if(s->frac>=128){
             s->frac-=128;
@@ -441,6 +481,12 @@ void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
                 s->x=t<s->training_start[0]?hold_v8(s,0,t):v32_lane_sample(&s->lane[0]);
                 s->y=t<s->training_start[1]?hold_v8(s,1,t):v32_lane_sample(&s->lane[1]);
                 if(!s->sync_result)hold_receive(s,t);
+                if(!s->rate_result&&(s->sync[0].detected||s->sync[1].detected))rate_monitor(s,0);
+                if(!s->rate_result&&(s->lane[0].data_count>=128||s->lane[1].data_count>=128)){
+                    /* E must have been genuinely decoded before user data.
+                     * B1 is the training guard while the opposite E arrives. */
+                    s->rate_result=2;s->stage=REF_END;
+                }
                 if(s->stage==REF_END)return;
             }else{
                 s->x=t<START_CALL?v8(s,0,t):v32_lane_sample(&s->lane[0]);
@@ -476,6 +522,9 @@ void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
 void v32_live_set_pattern(v32_live_t *s,unsigned pattern){
     if(pattern<=V32_FLAGS)s->lane[0].pattern=pattern;
 }
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 unsigned v32_live_phase(const v32_live_t *s,unsigned role){
     if(s->stage==REF_READY||s->stage==REF_END)return V32_IDLE;
     if(s->mode>=V32_LOOP_CI){

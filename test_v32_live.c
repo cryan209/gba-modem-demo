@@ -39,7 +39,7 @@ static int tile_contains(struct mCore *c,unsigned row,const char *s){
 }
 static void check_trace(struct mCore *c,const v32_live_t *h){
     assert(rd(c,37)==h->trace_total&&rd(c,38)==h->trace_crc&&rd(c,39)==h->trace_count);
-    unsigned pos=rd(c,40),base=rd(c,41),rx=0,txdata=0;
+    unsigned pos=rd(c,40),base=rd(c,41),rx=0,rate=0,txdata=0;
     assert(base>=0x02001000&&base+4096<0x02040000);
     for(unsigned i=0;i<h->trace_count;i++){
         const v32_trace_event_t *e=v32_trace_get(h,i);
@@ -47,14 +47,14 @@ static void check_trace(struct mCore *c,const v32_live_t *h){
         assert(c->busRead32(c,addr)==e->stamp);
         assert(c->busRead32(c,addr+4)==(e->lane|(e->dir<<8)|(e->kind<<16)|(e->n<<24)));
         for(unsigned j=0;j<8;j++)assert(c->busRead8(c,addr+8+j)==e->bytes[j]);
-        if(e->dir==TRACE_RX){assert(e->kind<=TRACE_CJ);rx++;}
+        if(e->dir==TRACE_RX){if(e->kind<=TRACE_CJ)rx++;else{assert(e->kind==TRACE_R||e->kind==TRACE_E);rate++;}}
         if(e->kind>=TRACE_DTE&&e->kind<=TRACE_QAM){assert(e->dir==TRACE_TX);txdata++;}
         if(e->kind==TRACE_TSYM){assert(e->dir==TRACE_TX&&e->n==8);for(unsigned j=0;j<8;j++)assert(e->bytes[j]<4||e->bytes[j]==255);}
-        if(e->kind==TRACE_R){assert(e->dir==TRACE_TX&&e->n==2&&((e->bytes[0]==0xf0&&e->bytes[1]==0x9f)||(e->bytes[0]==0x90&&e->bytes[1]==0x99)));}
-        if(e->kind==TRACE_E){assert(e->dir==TRACE_TX&&e->n==2&&e->bytes[0]==0x9f&&e->bytes[1]==0x99);}
+        if(e->kind==TRACE_R){assert((e->dir==TRACE_TX||e->dir==TRACE_RX)&&e->n==2&&((e->bytes[0]==0xf0&&e->bytes[1]==0x9f)||(e->bytes[0]==0x90&&e->bytes[1]==0x99)));}
+        if(e->kind==TRACE_E){assert((e->dir==TRACE_TX||e->dir==TRACE_RX)&&e->n==2&&e->bytes[0]==0x9f&&e->bytes[1]==0x99);}
         if(e->kind==TRACE_B1){assert(e->dir==TRACE_TX&&e->n==6);for(unsigned j=0;j<6;j++)assert(e->bytes[j]==255);}
     }
-    printf("Actual ARM trace ring: %u events, %u recovered V.21 frames, %u TX data snapshots; byte-exact host match.\n",h->trace_count,rx,txdata);
+    printf("Actual ARM trace ring: %u events, %u recovered V.21 frames, %u recovered R/E words, %u TX data snapshots; byte-exact host match.\n",h->trace_count,rx,rate,txdata);
 }
 static void assert_latest_dte(const v32_live_t *s,unsigned expected){
     for(unsigned i=s->trace_count;i;i--){
@@ -101,6 +101,7 @@ static void wait_timeout(struct mCore *c,blip_t *l,blip_t *r,unsigned mask){
     for(unsigned i=0;i<1600&&rd(c,2)!=REF_END;i++){
         c->runFrame(c);blip_clear(l);blip_clear(r);
     }
+    printf("Fault mask %03x stage %u data %u/%u misses %u peak %u last miss %u work %u results %u/%u/%u/%u\n",mask,rd(c,2),rd(c,13),rd(c,17),rd(c,9),rd(c,8),rd(c,51),rd(c,52),rd(c,24),rd(c,25),rd(c,26),rd(c,46));
     assert(rd(c,2)==REF_END&&rd(c,13)==0&&rd(c,17)==0&&rd(c,9)==0);
     c->runFrame(c);blip_clear(l);blip_clear(r);
     assert(c->busRead16(c,0x05000000+2*191)==(31|(4<<5)|(4<<10)));
@@ -157,6 +158,7 @@ int main(int argc,char **argv){
         printf("Lane %u: training %u %08x; data %u %08x\n",i,rd(c,11+4*i),rd(c,12+4*i),rd(c,13+4*i),rd(c,14+4*i));
         assert(rd(c,11+4*i)==host.lane[i].train_count&&rd(c,12+4*i)==host.lane[i].train_crc&&rd(c,13+4*i)==host.lane[i].data_count&&rd(c,14+4*i)==host.lane[i].data_crc);
     }
+    printf("AUTO phase masks %x/%x peak %u misses %u\n",phases[0],phases[1],rd(c,8),rd(c,9));
     assert((phases[0]&0x7ff)==0x7ff);assert((phases[1]&0x7ff)==(0x7ff&~((1<<V32_DIAL)|(1<<V32_CJ))));
     printf("Live phase masks caller %x answer %x\n",phases[0],phases[1]);
     printf("CPU %.2f%% avg, %.2f%% peak, deadlines %u; data RMS %.0f / %.0f\n",100.0*rd(c,6)/rd(c,7)/8192,100.0*rd(c,8)/8192,rd(c,9),sqrt(power[0]/data_frames),sqrt(power[1]/data_frames));
@@ -173,6 +175,7 @@ int main(int argc,char **argv){
     for(unsigned i=0;i<3600;i++){
         if(i==350||i==700)c->setKeys(c,4);
         if(i==351||i==701)c->setKeys(c,0);
+        if(i==625)screenshot_at(video,"build/v32-live/rate-trace.ppm");
         if(i==420){
             assert(rd(c,42)==1&&tile_contains(c,0,"TRACE"));
             unsigned tx=0,rx=0;for(unsigned row=2;row<18;row++){tx|=tile_contains(c,row,"TX");rx|=tile_contains(c,row,"RX");}
@@ -186,9 +189,11 @@ int main(int argc,char **argv){
     }
     fseek(hf,0,SEEK_SET);header(hf,hf_frames);fclose(hf);
     assert(rd(c,2)==REF_DATA&&rd(c,13)>V32_DATA_SYMBOLS&&rd(c,17)>V32_DATA_SYMBOLS);
+    printf("HOLD RX preliminary: phase %u/%u misses %u peak %u rate %u R %u/%u E %04x/%04x last miss at %u work %u\n",rd(c,19),rd(c,20),rd(c,9),rd(c,8),rd(c,46),rd(c,47),rd(c,48),rd(c,49),rd(c,50),rd(c,51),rd(c,52));
     assert(rd(c,19)==V32_DATA&&rd(c,20)==V32_DATA&&rd(c,9)==0);
     v32_live_t hold;v32_live_start(&hold,1);compare_hold(c,&hold);check_trace(c,&hold);
     assert(rd(c,23)==0x1ff&&rd(c,24)==1&&rd(c,25)==1&&rd(c,26)==1);
+    assert(rd(c,46)==1&&rd(c,47)==2&&rd(c,48)==1&&rd(c,49)==0x999f&&rd(c,50)==0x999f);
     assert(rd(c,27)==hold.rx_low.bit_count&&rd(c,28)==hold.rx_high.bit_count);
     assert(rd(c,29)==hold.rx_low.bit_crc&&rd(c,30)==hold.rx_high.bit_crc);
     assert(rd(c,31)==hold.training_start[0]&&rd(c,32)==hold.training_start[1]);
@@ -237,6 +242,15 @@ int main(int argc,char **argv){
     assert(rd(c,24)==1&&rd(c,25)==1&&rd(c,26)==2);
     puts("ARM receiver fault injection: both V.8 directions, AC acquisition, S synchronization timeout; no data or missed deadline.");
     key(c,1);
+    for(unsigned i=0;i<1000&&!rd(c,48);i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
+    assert(rd(c,48)==1&&rd(c,50)==0);
+    c->setKeys(c,0x200);
+    for(unsigned i=0;i<1200&&rd(c,2)!=REF_END;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
+    c->runFrame(c);blip_clear(l);blip_clear(r);
+    assert(rd(c,2)==REF_END&&rd(c,46)==2&&rd(c,50)==0&&rd(c,13)<=128&&rd(c,17)<=128&&rd(c,9)==0);
+    assert(rd(c,49)==0x999f);c->setKeys(c,0);key(c,2);
+    puts("ARM E missing after valid R: no payload, receive failure and opposite E decoded.");
+    key(c,1);
     for(unsigned i=0;i<1600&&(rd(c,13)<1024||rd(c,17)<1024);i++){
         c->runFrame(c);blip_clear(l);blip_clear(r);
     }
@@ -266,6 +280,8 @@ int main(int argc,char **argv){
         if(m==V32_LOOP_AC)assert((rd(c,23)&96)==96);
         if(m==V32_LOOP_S||m==V32_LOOP_SBAR)assert((rd(c,23)&384)==384);
         if(m>=V32_LOOP_TRN)assert((rd(c,23)&15)==0);
+        if(m==V32_LOOP_R)assert(rd(c,47)&&rd(c,48)&&!rd(c,49)&&!rd(c,50));
+        if(m==V32_LOOP_E)assert(rd(c,49)==0x999f&&rd(c,50)==0x999f);
         v32_live_start(&hold,m);v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);
         printf("Protocol loop %u: %u frames, trace %u events, peak %.2f%%, no audio misses.\n",m,rd(c,3),rd(c,37),100.0*rd(c,8)/8192);
         key(c,2);

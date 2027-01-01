@@ -589,3 +589,61 @@ suppresses the answerer's decoded CM while the caller still independently
 decodes JM. All four earlier receive-failure cases and a fresh unmuted
 redial pass. Over 135,000 data symbols each direction, 87.44% peak
 processing budget with the trace operating, zero missed audio deadlines.
+
+## Genuine R/E word demodulation (v0.10.0)
+
+The HOLD call now recovers four-point differential V.32bis rate words from
+the internal **received PCM**. A 13-tap symmetric root-raised-cosine
+matched filter, 40-sample nominal 1,800 Hz carrier mixer and ten candidate
+symbol-clock energy measurements acquire timing from the received signal.
+After a 20-sample filter fill and 240-sample timing acquisition, only the
+selected 2,400 symbol/s clock is filtered. Differential decisions and a
+self-synchronizing GPC/GPA descrambler recover the bits; repeated identical
+R words validate the rate mask and a single correctly aligned E following
+the repeated R is recognized. The normal call does not use TX symbol
+indices or expected rate word metadata to determine a receive word.
+
+Amber RX R/E entries are actual recovered bytes in the trace. In the
+standalone E loop two identical received E words qualify the **format only**;
+the full HOLD test independently verifies the single E after R, not a
+repeated E recording. The caller and answerer must each recover a valid
+14.4 kbit/s E before transmitting payload after B1. Muting one internal
+path after a valid R demonstrates that B1 training can occur but payload
+cannot start without the opposite E. The first rate per carrier burst is
+accepted; the answer's later R3 is recognized after the silence/reacquisition.
+The existing TRN/R/E transmit schedule is unchanged. AUTO is still
+TX-only and bit-exact to the original reference; this is a bounded
+clean-line receiver, not an adaptive/general-purpose rate negotiation
+or full 128-QAM data receiver.
+
+A separate host test feeds the original native v90modem caller and
+answerer 8 kHz captures at ten different sample onsets; every R/R3 and
+single E is recovered exactly. Another 120 independently synthesized
+waveform tests vary starting phase and onset, including an alternate
+12 kbit/s R/E, one R, two different R words, bad sync, illegal and
+mismatched E. Only the valid paired R/single E sequence is accepted.
+The alternate-rate test is receiver-only; this cartridge still transmits
+14.4 kbit/s in data mode.
+
+The panel now refreshes the status/decoder results separately from the
+symbol count and level meters, with budgeted incremental trace rows, to
+keep the CPU within the original four-sample audio deadline.
+
+Each continuous R/E lab loop first qualifies one received word per lane
+(the second RX starts after 80 ms to spread acquisition CPU load);
+transmission then continues indefinitely, with periodic TX log snapshots.
+A new run resets the decoder. RX never presents transmitted QAM payload
+as decoded user bytes.
+
+![Actual mGBA received R/E rate-word trace](docs/gba-v32bis-rate-rx.png)
+
+The mGBA ARM7 regression passed all 12 continuous protocol loops, 169
+matching full-call trace events (11 received V.21 frames and five received
+R/E words), five mute/failure tests and fresh redial. HOLD generated
+135,264 caller and 135,215 answerer data symbols with zero audio deadline
+misses, including opening the trace and changing the payload pattern.
+Worst four-sample block used 97.57% of its cycle budget; the finite AUTO
+reference was unchanged (CRC a4844689). A separated I/Q transmit FIR
+reduces ARM7 register spills without changing the waveform. All four
+comparison playback modes also passed their independent regressions.
+Physical GBA performance has not been measured.

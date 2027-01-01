@@ -22,6 +22,7 @@ static compare_t call;
 static unsigned mode;
 #ifdef GBA_V32_LIVE
 static unsigned pattern,view,menu_choice,scroll,ui_row,ui_dirty,ui_total,ui_first,ui_visible,tile_front;
+static unsigned number_step,meter_snap_l,meter_snap_r,published_state;
 enum { VIEW_PANEL, VIEW_LOG, VIEW_MENU };
 #define TILEMAP ((volatile uint16_t *)(0x0600f000u+((tile_front^1u)<<11)))
 #define TILEFONT ((volatile uint32_t *)0x0600c000)
@@ -55,7 +56,7 @@ static void tile_line(unsigned row,const char *str,unsigned bank){
     for(;j<30;j++)TILEMAP[row*32+j]=0;
 }
 static void show_view(unsigned v){
-    view=v;ui_dirty=1;ui_row=0;
+    view=v;DBG[42]=v;ui_dirty=1;ui_row=0;
     if(v==VIEW_PANEL)R16(0x04000000)=0x0404;
 }
 static char *append(char *p,const char *s){while(*s)*p++=*s++;return p;}
@@ -75,7 +76,7 @@ static void log_line(unsigned row,unsigned absolute){
     if(e->n){*p++=' ';for(unsigned i=0;i<e->n;i++)p=hexbyte(p,e->bytes[i]);}
     *p=0;tile_line(row,line,e->dir==TRACE_TX?T_TX:e->dir==TRACE_RX?T_RX:T_DET);
 }
-static void ui_step(void){
+__attribute__((noinline)) static void ui_step(void){
     if(view==VIEW_PANEL)return;
     if(!ui_dirty&&view==VIEW_LOG&&ui_total!=call.trace_total){
         if(scroll&&call.trace_total>ui_total){
@@ -107,7 +108,7 @@ static void ui_step(void){
         }else if(r==1)tile_line(r,"TX GREEN RX AMBER DET CYAN",T_TEXT);
         else if(r>=2&&r<18){
             if(r-2<ui_visible)log_line(r,ui_first+r-2);else tile_line(r,"",T_TEXT);
-        }else if(r==18)tile_line(r,"DTE/QAM TX SAMPLES - NO RX QAM",T_DET);
+        }else if(r==18)tile_line(r,"RX V.21 R/E ONLY - NO RX QAM",T_DET);
         else tile_line(r,"UP DOWN SCROLL SELECT PANEL",T_TEXT);
     }
     if(ui_row>=20){tile_front^=1;R16(0x04000008)=(3u<<2)|((30u+tile_front)<<8);R16(0x04000000)=0x0100;ui_dirty=0;ui_row=0;}
@@ -128,6 +129,7 @@ static void ui_step(void){
 #define RX_AC 189
 #define RX_S 190
 #define RX_FAIL 191
+#define RX_RE 194
 __attribute__((section(".romtext"),noinline)) static void rect(unsigned x,unsigned y,unsigned w,unsigned h,unsigned c);
 __attribute__((section(".romtext"),noinline)) static void digit(unsigned x,unsigned y,unsigned base){
     rect(x+1,y,4,1,base);rect(x+5,y+1,1,2,base+1);
@@ -175,7 +177,7 @@ __attribute__((section(".romtext"),noinline)) static void draw(void){
     text(140,18,"CI",RX_CI,1);text(156,18,"CM",RX_CM,1);
     text(172,18,"JM",RX_JM,1);text(188,18,"CJ",RX_CJ,1);
     text(204,18,"AC",RX_AC,1);text(222,18,"S",RX_S,1);
-    text(8,27,"CALLER L / TX",1,1);text(101,27,"SIM",2,1);text(128,27,"ANSWER R / TX",3,1);
+    text(8,27,"CALLER L / TX",1,1);text(90,27,"RE",RX_RE,1);text(107,27,"SIM",2,1);text(128,27,"ANSWER R / TX",3,1);
     static const char *const left[]={"IDLE","DIAL","CI","CM","CJ","A / C","S / S-BAR","TRN","R1 / R2 / E","B1","DATA 128 QAM"};
     static const char *const right[]={"IDLE","WAIT","ANSAM","JM","WAIT CJ","AC / CA","S / S-BAR","TRN","R / R3 / E","B1","DATA 128 QAM"};
     for(unsigned i=0;i<V32_PHASES;i++){
@@ -206,6 +208,24 @@ __attribute__((section(".romtext"),noinline)) static void draw(void){
     text(8,140,"B STOP   NO LIVE LINE",2,1);
 #endif
 }
+#ifdef GBA_V32_LIVE
+static void number_update(void){
+    if(number_step==1)counter(LCD,call.lane[0].train_count+call.lane[0].data_count,GREEN);
+    else if(number_step==2)counter(RCD,call.lane[1].train_count+call.lane[1].data_count,AMBER);
+    else for(unsigned i=0;i<12;i++){PAL[32+i]=i<meter_snap_l?GREEN:DIM;PAL[44+i]=i<meter_snap_r?AMBER:DIM;}
+    if(++number_step>3)number_step=0;
+}
+static void publish_rx_results(void){
+    unsigned sig=call.v8_result|(call.acq_result<<2)|(call.sync_result<<4)|(call.rate_result<<6)|
+      (call.rate_rx[0].r_count<<8)|(call.rate_rx[1].r_count<<16)|
+      (!!call.rate_rx[0].last_e<<24)|(!!call.rate_rx[1].last_e<<25);
+    if(sig==published_state)return;
+    published_state=sig;
+    DBG[24]=call.v8_result;DBG[25]=call.acq_result;DBG[26]=call.sync_result;
+    DBG[46]=call.rate_result;DBG[47]=call.rate_rx[0].r_count;DBG[48]=call.rate_rx[1].r_count;
+    DBG[49]=call.rate_rx[0].last_e;DBG[50]=call.rate_rx[1].last_e;
+}
+#endif
 static void panel(unsigned left,unsigned right){
 #ifdef GBA_V32_LIVE
     unsigned lp=v32_live_phase(&call,0),rp=v32_live_phase(&call,1);
@@ -213,8 +233,7 @@ static void panel(unsigned left,unsigned right){
         PAL[LPH+i]=i==lp?GREEN:DIM;
         PAL[RPH+i]=i==rp?AMBER:DIM;
     }
-    counter(LCD,call.lane[0].train_count+call.lane[0].data_count,GREEN);
-    counter(RCD,call.lane[1].train_count+call.lane[1].data_count,AMBER);
+    number_step=1;meter_snap_l=left;meter_snap_r=right;
     PAL[MODE_AUTO]=mode==V32_AUTO?GREEN:DIM;PAL[MODE_HOLD]=mode==V32_HOLD?GREEN:DIM;PAL[MODE_LOOP]=mode>=V32_LOOP_CI?GREEN:DIM;
     PAL[PAT_PRBS]=mode&&pattern==V32_PRBS?GREEN:DIM;
     PAL[PAT_ALT]=mode&&pattern==V32_ALT?GREEN:DIM;
@@ -224,7 +243,8 @@ static void panel(unsigned left,unsigned right){
     PAL[RX_JM]=jm?AMBER:DIM;PAL[RX_CJ]=cj?GREEN:DIM;
     PAL[RX_AC]=mode&&(call.acq_result==1||(mode==V32_LOOP_AC&&call.ac[0].detected&&call.ac[1].detected))?GREEN:DIM;
     PAL[RX_S]=mode&&(call.sync_result==1||(mode>=V32_LOOP_S&&mode<=V32_LOOP_SBAR&&call.sync[0].detected&&call.sync[1].detected))?GREEN:DIM;
-    PAL[RX_FAIL]=mode&&call.stage==REF_END&&(call.v8_result==2||call.acq_result==2||call.sync_result==2)?RGB(31,4,4):PAL[0];
+    PAL[RX_RE]=(call.rate_result==1||(mode==V32_LOOP_R&&call.rate_rx[0].r_count&&call.rate_rx[1].r_count))?GREEN:DIM;
+    PAL[RX_FAIL]=mode&&call.stage==REF_END&&(call.v8_result==2||call.acq_result==2||call.sync_result==2||call.rate_result==2)?RGB(31,4,4):PAL[0];
     DBG[19]=lp;DBG[20]=rp;DBG[21]=pattern;
     DBG[23]=(ci?1:0)|(cm?2:0)|(jm?4:0)|(cj?8:0)|
         (call.tone.detected?16:0)|(call.ac[0].detected?32:0)|(call.ac[1].detected?64:0)|
@@ -235,6 +255,7 @@ static void panel(unsigned left,unsigned right){
     DBG[31]=call.training_start[0];DBG[32]=call.training_start[1];
     DBG[33]=call.rx_low.cm;DBG[34]=call.rx_high.jm;
     DBG[35]=call.rx_low.byte_crc;DBG[36]=call.rx_high.byte_crc;
+    DBG[46]=call.rate_result;DBG[47]=call.rate_rx[0].r_count;DBG[48]=call.rate_rx[1].r_count;DBG[49]=call.rate_rx[0].last_e;DBG[50]=call.rate_rx[1].last_e;
     DBG[37]=call.trace_total;DBG[38]=call.trace_crc;DBG[39]=call.trace_count;DBG[40]=call.trace_head;
     DBG[41]=(uint32_t)(uintptr_t)call.trace;DBG[42]=view;DBG[43]=menu_choice;DBG[44]=scroll;
     for(unsigned lane=0;lane<2;lane++){
@@ -245,14 +266,16 @@ static void panel(unsigned left,unsigned right){
     for(unsigned i=0;i<4;i++)PAL[16+i]=i==mode?GREEN:INK;
     for(unsigned i=0;i<6;i++)PAL[64+i]=i==call.stage?AMBER:DIM;
 #endif
+#ifndef GBA_V32_LIVE
     for(unsigned i=0;i<12;i++){
         PAL[32+i]=i<left?GREEN:DIM;
         PAL[44+i]=i<right?AMBER:DIM;
     }
+#endif
 }
 void gba_main(void){
     R16(0x04000208)=0;R16(0x04000102)=0;R16(0x04000106)=0;R16(0x0400010a)=0;
-    for(unsigned i=0;i<=45;i++)DBG[i]=0;
+    for(unsigned i=0;i<=52;i++)DBG[i]=0;
     DBG[0]=0x434f4d50;
 #ifdef GBA_V32_LIVE
     mode=1; /* Real-time HOLD is the normal interactive experience. */
@@ -295,7 +318,7 @@ void gba_main(void){
 #endif
         if(press&1){compare_start(&call,mode);DBG[6]=DBG[7]=DBG[8]=DBG[9]=0;lp=rp=blocks=0;
 #ifdef GBA_V32_LIVE
-            v32_live_set_pattern(&call,pattern);scroll=0;ui_dirty=1;ui_row=0;
+            v32_live_set_pattern(&call,pattern);scroll=0;ui_dirty=1;ui_row=0;published_state=~0u;
 #endif
         }
         if(press&2){call.stage=REF_READY;panel(0,0);
@@ -332,14 +355,26 @@ void gba_main(void){
             }
         }
 #endif
-        if((++blocks>=64&&(uint16_t)(R16(0x04000108)-began)<5100)||(live&&call.stage==REF_END)){
-            panel((lp*12+127)>>7,(rp*12+127)>>7);blocks=lp=rp=0;
+        unsigned panel_budget=5700;
+#ifdef GBA_V32_LIVE
+        unsigned ui_budget=5500;
+#endif
+#ifdef GBA_V32_LIVE
+        if((mode==V32_HOLD&&!call.rate_result)||mode==V32_LOOP_R||mode==V32_LOOP_E){panel_budget=5500;ui_budget=5200;}
+#endif
+        unsigned work_flags=0;
+#ifdef GBA_V32_LIVE
+        if((call.t&31u)==0&&(uint16_t)(R16(0x04000108)-began)<7450)publish_rx_results();
+#endif
+        if((++blocks>=64&&(uint16_t)(R16(0x04000108)-began)<panel_budget)||(live&&call.stage==REF_END)){
+            panel((lp*12+127)>>7,(rp*12+127)>>7);blocks=lp=rp=0;work_flags=1;
         }
 #ifdef GBA_V32_LIVE
-        else if((uint16_t)(R16(0x04000108)-began)<5900)ui_step();
+        else if(view==VIEW_PANEL&&number_step&&(uint16_t)(R16(0x04000108)-began)<6100){number_update();work_flags=3;}
+        else if((uint16_t)(R16(0x04000108)-began)<ui_budget){ui_step();work_flags=2;}
 #endif
         unsigned elapsed=(uint16_t)(R16(0x04000108)-began);
         if(live){DBG[6]+=elapsed;DBG[7]++;if(elapsed>DBG[8])DBG[8]=elapsed;}
-        if(R16(0x04000202)&TIMER1_BIT)DBG[9]++;
+        if(R16(0x04000202)&TIMER1_BIT){DBG[9]++;DBG[51]=call.t;DBG[52]=work_flags;}
     }
 }
