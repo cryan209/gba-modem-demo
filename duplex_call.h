@@ -10,6 +10,7 @@
 #include "pcm_train_rx.h"
 #include "dil_rx.h"
 #include "phase4_rx.h"
+#include "data_rx.h"
 #endif
 typedef struct {
     uint32_t start,end;
@@ -41,6 +42,8 @@ typedef struct {
     unsigned down_index,down_mask,down_failed;
     dil_rx_t dil;
     unsigned p4_index,p4_active;
+    data_rx_t data;
+    unsigned data_active,data_mask,data_failed;
 #endif
 } duplex_call_t;
 void duplex_reset(duplex_call_t *s);

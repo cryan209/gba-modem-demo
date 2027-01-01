@@ -53,7 +53,9 @@ int main(void)
 {
     demo_t normal,s;run(&normal,0);
     printf("P4 %x fail %u ri %u bar %u trn %u/%u MP %u/%u drn %u mask %x\n",normal.p4.mask,normal.p4.failed,normal.p4.ri_good,normal.p4.bar_good,normal.p4.trn_good,normal.p4.trn_bad,normal.p4.mp_frames,normal.p4.mpa_frames,normal.p4.drn,normal.p4.rate_mask);
-    if(normal.p4.mask!=31||normal.p4.failed||normal.p4.ri_good!=3304||normal.p4.bar_good!=24||normal.p4.trn_good!=8004||normal.p4.trn_bad||normal.p4.mp_frames!=64||normal.p4.mpa_frames!=64||normal.p4.drn!=14||normal.p4.rate_mask!=0x1fff)return 9;
+    printf("ED %u/%u, data mask %x failed %u B1 %u/%u symbols %u, data %u bits %u frames %u bytes %u bad %u hash %08x\n",normal.p4.ed_good,normal.p4.ed_bad,normal.data_mask,normal.data_failed,normal.data.b1_good,normal.data.b1_bad,normal.data.symbols,normal.data.data_symbols,normal.data.decoded_bits,normal.data.frames,normal.data.bytes,normal.data.bad_frames,normal.data.byte_hash);
+    if(normal.data_mask!=3)return 10;
+    if(normal.p4.mask!=63||normal.p4.failed||normal.p4.ri_good!=3304||normal.p4.bar_good!=24||normal.p4.trn_good!=8004||normal.p4.trn_bad||normal.p4.mp_frames!=64||normal.p4.mpa_frames!=64||normal.p4.drn!=14||normal.p4.rate_mask!=0x1fff)return 9;
     if(normal.v8_result!=1 || normal.rx_low.ci!=4 || normal.rx_low.cm<2 ||
        normal.down_mask!=15||normal.dil.good!=120||normal.dil.bad||normal.dil.exact!=65||normal.dil.ambiguous!=55||normal.down.trn_good!=20004||normal.down.trn_bad||normal.down.frames!=8||normal.down.frame_bad||normal.down.prime_good!=12||normal.down.prime_bad||normal.primary_mask!=3||normal.pp_good!=200||normal.pp_bad||normal.trn_good!=4000||normal.trn_bad||normal.sync_mask!=15||normal.probe_mask!=15||normal.info_mask!=15 || normal.rx_high.jm<2 || normal.rx_low.cj!=1 || !normal.source_symbols)return 1;
     for(unsigned i=1;i<=5;i++){
@@ -103,10 +105,15 @@ int main(void)
     }
     printf("Downstream TRN %u, Jd %u CRC valid, Jd prime %u zero bits\n",normal.down.trn_good,normal.down.frames,normal.down.prime_good);
     printf("DIL %u good, %u bad, %u exact, %u ambiguous, %u samples, CRC %08x\n",normal.dil.good,normal.dil.bad,normal.dil.exact,normal.dil.ambiguous,normal.dil.symbols,normal.dil.range_crc);
-    for(unsigned k=0;k<5;k++){
+    for(unsigned k=0;k<6;k++){
         run(&s,25+k);
         if(!s.p4_active||s.p4.failed!=k+1||s.p4.mask!=(1u<<k)-1)return 9;
         printf("Missing phase 4 signal %u: following phase blocked PASS\n",k);
+    }
+    for(unsigned k=0;k<2;k++){
+        run(&s,31+k);
+        if(!s.data_active||!s.data_failed||s.data_mask!=(k?1:0))return 10;
+        printf("Missing B1/data %u: real line receiver blocked PASS\n",k);
     }
     return 0;
 }

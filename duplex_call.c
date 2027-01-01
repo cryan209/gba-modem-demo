@@ -2,6 +2,9 @@
  * speaker clock, as a line monitor, not a receiver/negotiating modem. */
 #include "duplex_call.h"
 #include "protocol_fixture.h"
+#ifdef GBA_NEGOTIATE
+#include "data_payload.h"
+#endif
 static uint32_t add(call_lane_t *lane,unsigned stage,uint32_t at,uint32_t duration)
 {
     call_event_t *e=&lane->e[lane->count++];
@@ -87,6 +90,7 @@ void duplex_reset(duplex_call_t *s)
     s->down_index=s->down_mask=s->down_failed=0;
     dil_rx_init(&s->dil);
     s->p4_index=s->p4_active=0;
+    s->data_active=s->data_mask=s->data_failed=0;
     s->v8_end=UINT32_MAX;
     s->end=t+MS(12000);
 #else
@@ -193,6 +197,9 @@ static void receive_probe(duplex_call_t *s,int8_t left,int8_t right)
 /* Initial analogue S/Sbar, then digital Sd/Sdbar. Timing is a local
  * receive window, but a real spectral signature and its phase
  * reversal determine whether the next stage may run. */
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext")))
+#endif
 __attribute__((noinline))
 static void receive_sync(duplex_call_t *s,int8_t left,int8_t right)
 {
@@ -273,6 +280,9 @@ static void receive_down(duplex_call_t *s,int8_t right)
 #if defined(__clang__) && defined(__arm__) && !defined(__APPLE__)
 __attribute__((minsize))
 #endif
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext")))
+#endif
 __attribute__((noinline))
 static void receive_p4(duplex_call_t *s,int8_t right)
 {
@@ -281,8 +291,8 @@ static void receive_p4(duplex_call_t *s,int8_t right)
     if(t<e->start)return;
     if(t==e->start){
         if(!n){
-            unsigned count[5];
-            for(unsigned k=0;k<5;k++){
+            unsigned count[6];
+            for(unsigned k=0;k<6;k++){
                 const call_event_t *q=&s->answer.e[13+k];
                 count[k]=((q->end-q->start-1)*125>>7)+1;
             }
@@ -292,6 +302,43 @@ static void receive_p4(duplex_call_t *s,int8_t right)
     phase4_push(&s->p4,(s->mute&2)?0:right);
     if(t+1==e->end)s->p4_index++;
     if(s->p4.failed){s->end=s->t;s->stage=DONE;}
+}
+
+/* Actual signed line PCM feeds a separate decoder, not TX bit state.
+ * Start B1 at its own clock; continue GPC/sign and echo state into DATA. */
+#if defined(__clang__) && defined(__arm__) && !defined(__APPLE__)
+__attribute__((minsize))
+#endif
+__attribute__((noinline))
+static void receive_data(duplex_call_t *s)
+{
+    unsigned t=s->t-1;
+    const call_event_t *e=&s->answer.e[19+(s->data_mask!=0)];
+    if(t<e->start)return;
+    if(t>=e->end){
+        if(s->data_mask==1){
+            data_rx_tick(&s->data);
+            if(s->data.pending_pos==7){
+                if(s->data.frames==DATA_PAYLOAD_FRAMES&&s->data.bytes==DATA_PAYLOAD_BYTES&&s->data.byte_hash==DATA_PAYLOAD_HASH&&!s->data.bad_frames&&!s->data.failed)s->data_mask=3;
+                else s->data_failed=3;
+            }
+        }
+        if(s->data_failed){s->end=s->t;s->stage=DONE;}
+        return;
+    }
+    if(t==e->start){
+        if(!s->data_mask){data_rx_init(&s->data);s->data_active=1;}
+        else data_rx_enter(&s->data);
+    }
+    data_rx_push(&s->data,(s->mute&2)?0:s->answer.m.line_value);
+    if(s->data.failed)s->data_failed=s->data.failed;
+    if(t+1==e->end){
+        if(!s->data_mask){
+            if(s->data.b1_good==2016&&!s->data.b1_bad&&s->p4.mask==63)s->data_mask=1;
+            else s->data_failed=1;
+        }
+    }
+    if(s->data_failed){s->end=s->t;s->stage=DONE;}
 }
 
 #endif
@@ -333,8 +380,9 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
              * call. Skip completed receivers instead of testing every
              * previous phase on every audio sample. */
             if(s->down_mask==15){
-                if((!s->p4_active||s->p4.mask!=31)&&s->p4_index<6&&s->t>s->answer.e[13].start)
+                if((!s->p4_active||s->p4.mask!=63)&&s->p4_index<7&&s->t>s->answer.e[13].start)
                     receive_p4(s,*right);
+                if(!s->p4.failed&&s->p4_active&&(s->p4.mask&31)==31&&s->data_mask!=3&&s->t>s->answer.e[19].start)receive_data(s);
             }else if(s->sync_index==2&&s->primary_mask==3){
                 if(s->down_index<4&&s->t>s->answer.e[9].start)receive_down(s,*right);
                 if(s->down_mask==7&&s->down_index==4){

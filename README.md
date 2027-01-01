@@ -2,9 +2,8 @@
 
 A bare-metal ARM7TDMI dial-up modem sound synthesizer for the Game Boy
 Advance. The main ROM carries out receiver-driven V.8 startup followed
-by a V.90 Phase 2 INFO/probe receiver, initial Phase 3 sync/PP/TRN and downstream TRN1d/Jd/J'd reception, DIL measurement and initial Phase 4 reception, followed by scripted later training and simultaneous data-mode sounds.
-There are no prerecorded audio samples, no external line audio and no
-actual telephone or network connection. The stereo ROM also contains a
+by a V.90 Phase 2 INFO/probe receiver, initial Phase 3 sync/PP/TRN and downstream TRN1d/Jd/J'd reception, DIL measurement, downstream Phase 4 reception and actual simulated-line downstream HDLC data. Upstream late training/data still use the reference transmit fixture.
+The generated full-call ROM uses no prerecorded audio samples, no external line audio and no actual telephone or network connection. Its separate full-resolution virtual PCM line allows the downstream receiver to demodulate real samples instead of trying to invert the GBA's 8-bit speaker output. The stereo ROM also contains a
 live fixed-point V.21 receiver which demodulates its internal V.8 signals.
 The separate V.32bis live ROM now demodulates actual 14.4 kbit/s PCM
 payload in both directions; see the [v0.11.0 receiver](#actual-144-kbits-v32bis-payload-receiver-v0110).
@@ -1072,3 +1071,49 @@ every byte matched. The actual ARM full-call source PCM hash
 `10f6a52f` and all receiver counts, source codeword/symbol checksums,
 restart, mute controls, reference-call and V.32bis tests still pass.
 Physical ARM7 hardware has not been timed.
+
+
+## Downstream ED, B1d and HDLC data reception (v0.22.0)
+
+The main negotiated ROM completes downstream Phase 4 with 24 decoded ED
+zero bits, followed by 2,016 decoded B1d one bits. The physical GBA
+speaker is an 8-bit monitor; its quantization cannot resolve all 64
+PCM data levels. The newly added simulated line instead carries signed
+full-resolution linear PCM, with a known one-symbol echo at 1/8 of
+the previous sample. The receiver cancels that echo using its own
+prior decision, slices all 64 companded magnitudes (U25..88), and
+recovers differential sign and magnitude groups and GPC state. The
+simulated line receives no transmitter codewords or source bits.
+The monitor keeps independent smoothing and gain.
+
+Rather than sending endless HDLC flags, this ROM transmits fifty
+256-byte payload frames with real bit stuffing and reflected CRC-16/FCS.
+The generated source fixture contains six-bit information groups, not
+audio. The line receiver independently recognizes flags, removes stuffed
+bits, assembles bytes, checks FCS and computes the delivered-payload
+hash. Six-bit parallel HDLC transitions and staged frame draining
+keep the processing within the ARM7 sample budget, even at the end of
+DATA. The ED and data status lamps are driven by receive results.
+
+- ARM full call: 16,008 received data DS0 symbols, **112,056 decoded
+  bits**, 50 CRC-valid HDLC frames, **12,800 payload bytes**, zero bad
+  frames; 1,710 stuffed bits removed; delivered byte hash `42452ac5`.
+  Received bit-group hash `66d993ea`. All earlier genuinely measured
+  stages retain their previous results. The audio/source CRCs change
+  intentionally with the real payload: `452c4ae7` / `aa992036`.
+- Independent source: 32 randomized noisy/echoed runs (±7 linear sample
+  units, 1/8 echo), 96 valid frames including varying payload lengths;
+  128 invalid controls (B1 corruption, data erasure, wrong FCS,
+  invalid stuffed sequence) rejected. ED, B1 and DATA each additionally
+  fail under actual ARM receive-mute tests.
+- mGBA: 7,959/8,192 worst cycles (97.16%), average 49.40%, zero misses.
+  Drawing each label one row at a time keeps the live display responsive.
+  All other generated profiles still transmit their original flags.
+
+This is genuine downstream data recovered through the internal simulated
+line, **not** a complete interoperable V.90 modem or a physical GBA
+line interface. It uses the known nominal two-level training and
+64-level data constellation, known echo coefficient and scheduled local
+timing. Arbitrary CP constellation selection, adaptive acquisition,
+upstream Ja/CP and data reception and complete LAPM/PPP state machines
+remain future work. Real hardware has not been timed.

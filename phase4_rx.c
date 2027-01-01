@@ -4,14 +4,14 @@
 #else
 #define ROM
 #endif
-ROM void phase4_init(phase4_rx_t *r,const unsigned total[5])
+ROM void phase4_init(phase4_rx_t *r,const unsigned total[6])
 {
     r->clock=8192;r->history=0;r->stage=P4_RI;r->mode1=r->mode2=P4_END;
     r->y1=r->y2=0;r->mask=r->failed=r->ri_good=r->bar_good=r->trn_good=r->trn_bad=0;
-    for(unsigned i=0;i<5;i++)r->total[i]=total[i];
+    for(unsigned i=0;i<6;i++)r->total[i]=total[i];
     r->count=r->slot=r->sign=r->dbits=r->mbits=r->frame_pos=0;
     r->scrambler=0;r->trn_crc=r->mp_crc=r->mpa_crc=2166136261u;
-    r->mp_frames=r->mpa_frames=r->drn=r->rate_mask=0;
+    r->ed_good=r->ed_bad=r->mp_frames=r->mpa_frames=r->drn=r->rate_mask=0;
     for(unsigned i=0;i<3;i++)r->frame.words[i]=r->first_frame.words[i]=r->first_prime.words[i]=0;
 }
 ROM void phase4_enter(phase4_rx_t *r)
@@ -32,6 +32,9 @@ static unsigned descramble6(phase4_rx_t *r,unsigned bits)
     r->scrambler=((reg<<6)|rev6[bits])&0x7fffff;
     return out;
 }
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romsymbols")))
+#endif
 static const uint16_t crc4[16]={0x0,0x1081,0x2102,0x3183,0x4204,0x5285,0x6306,0x7387,0x8408,0x9489,0xa50a,0xb58b,0xc60c,0xd68d,0xe70e,0xf78f};
 static unsigned crcbyte(unsigned crc,unsigned b)
 {
@@ -73,7 +76,7 @@ ROM static void mp_finish(phase4_rx_t *r,unsigned mode)
 }
 /* Twelve bits per mapping frame, first six differential signs, then six
  * magnitudes. Keep the hash over decoded 12-bit words. */
-static void mp_word(phase4_rx_t *r,unsigned mode,unsigned b)
+ROM static void mp_word(phase4_rx_t *r,unsigned mode,unsigned b)
 {
     unsigned n=r->frame_pos;
     if(mode==P4_MP)r->mp_crc=(r->mp_crc^b)*16777619u;
@@ -121,12 +124,15 @@ static void observe(phase4_rx_t *r,unsigned mode,int q)
                 r->trn_crc=(r->trn_crc^b)*16777619u;
                 if(b==4095)r->trn_good+=12;
                 else for(unsigned j=0;j<12;j++){if(b&(1u<<j))r->trn_good++;else r->trn_bad++;}
+            }else if(mode==P4_ED){
+                if(!b)r->ed_good+=12;else r->ed_bad+=12;
             }else mp_word(r,mode,b);
             r->dbits=r->mbits=r->slot=0;
         }
     }
     if(r->count==r->total[mode]){
         if(mode==P4_TRN&&(r->trn_bad||r->slot))r->failed=mode+1;
+        if(mode==P4_ED&&(r->ed_bad||r->slot))r->failed=mode+1;
         if(mode>=P4_MP&&(r->frame_pos||r->slot))r->failed=mode+1;
         if(!r->failed)r->mask|=1u<<mode;
         r->count=r->slot=0;

@@ -18,6 +18,9 @@ typedef struct {
     uint32_t up_scrambler, symbol_phase, up_symbols, up_crc, flag_pos, dil_crc;
     unsigned stage, sign, dframe_pos, up_diff, msg_pos, symbol_index;
     int pcm_value, pcm_prev1, pcm_prev2;
+#ifdef GBA_NEGOTIATE
+    int line_value; /* signed simulated line PCM, not the monitor waveform */
+#endif
     unsigned dil_sp,dil_tp;
     uint8_t dframe[6];
     union {uint32_t word[21];int16_t iq[21][2];} hist;

@@ -9,6 +9,9 @@
 #include <mgba/core/blip_buf.h>
 #include "demo.h"
 #include "protocol_fixture.h"
+#ifdef GBA_NEGOTIATE
+#include "data_payload.h"
+#endif
 #ifdef GBA_DUPLEX
 #include "font5x7.h"
 #endif
@@ -164,14 +167,26 @@ int main(int argc,char **argv) {
     printf("host %u samples %08x peak %u; ARM %u samples %08x peak %u, deadline misses %u; audio %u samples peak %u\n",
            count,expected,peak,read32(core,1),read32(core,2),read32(core,6),read32(core,4),nb,audio_peak);
 #ifndef GBA_BIS_ONLY
-    printf("V.90 source %u DS0 codewords CRC %08x (expected %08x)\n",read32(core,7),read32(core,8),EXPECT_DS0_CRC);
+    printf("V.90 source %u DS0 codewords CRC %08x (expected %08x)\n",read32(core,7),read32(core,8),
+#ifdef GBA_NEGOTIATE
+           0xaa992036u
+#else
+           EXPECT_DS0_CRC
+#endif
+    );
     printf("Upstream RRC source %u symbols %08x (expected %u %08x)\n",read32(core,9),read32(core,10),EXPECT_UP_COUNT,EXPECT_UP_CRC);
 #endif
 #ifdef GBA_BIS_ONLY
     printf("V.8bis only: no V.90 symbols expected\n");
     int oracle_ok=read32(core,7)==0 && read32(core,9)==0;
 #else
-    int oracle_ok=read32(core,7)==EXPECT_DS0_COUNT && read32(core,8)==EXPECT_DS0_CRC && read32(core,9)==EXPECT_UP_COUNT && read32(core,10)==EXPECT_UP_CRC && read32(core,11)==EXPECT_DIL_CRC;
+    int oracle_ok=read32(core,7)==EXPECT_DS0_COUNT && read32(core,8)==
+#ifdef GBA_NEGOTIATE
+    0xaa992036u
+#else
+    EXPECT_DS0_CRC
+#endif
+     && read32(core,9)==EXPECT_UP_COUNT && read32(core,10)==EXPECT_UP_CRC && read32(core,11)==EXPECT_DIL_CRC;
     printf("DIL codewords %u CRC %08x (expected %08x)\n",DIL_SAMPLES,read32(core,11),EXPECT_DIL_CRC);
 #endif
 #ifdef GBA_DUPLEX
@@ -196,8 +211,11 @@ int main(int argc,char **argv) {
     oracle_ok &= read32(core,69)==120 && read32(core,69)==host.dil.good && read32(core,70)==0 && read32(core,71)==65 && read32(core,71)==host.dil.exact && read32(core,72)==55 && read32(core,72)==host.dil.ambiguous && read32(core,73)==host.dil.range_crc && read32(core,74)==DIL_SAMPLES;
     printf("ARM Phase 4 mask %x, fail %u, Ri/Ribar %u/%u, TRN2d %u/%u, MP/MPprime %u/%u, DRN %u mask %x CRCs %08x %08x %08x\n",
         read32(core,75),read32(core,76),read32(core,77),read32(core,78),read32(core,79),read32(core,80),read32(core,81),read32(core,82),read32(core,83),read32(core,84),read32(core,85),read32(core,86),read32(core,87));
-    oracle_ok &= read32(core,75)==31 && !read32(core,76) && read32(core,77)==host.p4.ri_good && read32(core,78)==24 && read32(core,79)==8004 && !read32(core,80) && read32(core,81)==64 && read32(core,82)==64 && read32(core,83)==14 && read32(core,84)==0x1fff && read32(core,85)==host.p4.trn_crc && read32(core,86)==host.p4.mp_crc && read32(core,87)==host.p4.mpa_crc;
-    for(unsigned k=0;k<5;k++)oracle_ok &= core->busRead16(core,0x05000000+2*(143+k))==(31|(23<<5)|(8<<10));
+    oracle_ok &= read32(core,75)==63 && !read32(core,76) && read32(core,77)==host.p4.ri_good && read32(core,78)==24 && read32(core,79)==8004 && !read32(core,80) && read32(core,81)==64 && read32(core,82)==64 && read32(core,83)==14 && read32(core,84)==0x1fff && read32(core,85)==host.p4.trn_crc && read32(core,86)==host.p4.mp_crc && read32(core,87)==host.p4.mpa_crc && read32(core,90)==3 && read32(core,99)==DATA_PAYLOAD_HASH;
+    for(unsigned k=0;k<6;k++)oracle_ok &= core->busRead16(core,0x05000000+2*(143+k))==(31|(23<<5)|(8<<10));
+    printf("ARM ED %u/%u B1 %u/%u data mask %x fail %u symbols %u bits %u frames %u bytes %u bad %u hash %08x stuffed %u bit hash %08x\n",
+        read32(core,88),read32(core,89),read32(core,92),read32(core,93),read32(core,90),read32(core,91),read32(core,94),read32(core,95),read32(core,96),read32(core,97),read32(core,98),read32(core,99),read32(core,100),read32(core,101));
+    oracle_ok &= expected==0x452c4ae7u && read32(core,88)==24&&!read32(core,89)&&read32(core,90)==3&&!read32(core,91)&&read32(core,92)==2016&&!read32(core,93)&&read32(core,94)==DATA_SAMPLES&&read32(core,95)==DATA_PAYLOAD_BITS&&read32(core,96)==DATA_PAYLOAD_FRAMES&&read32(core,97)==DATA_PAYLOAD_BYTES&&!read32(core,98)&&read32(core,99)==DATA_PAYLOAD_HASH&&read32(core,100)==DATA_PAYLOAD_STUFFED&&read32(core,101)==host.data.bit_hash;
     printf("Receiver-driven V.8 result %u, origin %u answer %u, phase 2 starts %u\n",
            read32(core,32),host.caller_v8,host.answer_v8,host.caller.e[5].start);
     oracle_ok &= host.v8_result==1 && read32(core,32)==1 && host.info_mask==15 && read32(core,35)==15 && read32(core,36)==0 && host.probe_mask==15 && read32(core,37)==15 && read32(core,38)==0 && host.sync_mask==15 && read32(core,47)==15 && read32(core,48)==0 && host.down_mask==15 && read32(core,57)==15 && read32(core,58)==0 && read32(core,59)==20004 && read32(core,60)==0 && read32(core,61)==8 && read32(core,62)==0 && read32(core,63)==12 && read32(core,64)==0 && read32(core,65)==host.down.rate_mask && read32(core,66)==host.down.params && read32(core,67)==host.down.trn_crc && read32(core,68)==host.down.jd_crc && host.primary_mask==3 && read32(core,49)==3 && read32(core,50)==0 && read32(core,51)==200 && read32(core,52)==0 && read32(core,53)==4000 && read32(core,54)==0 && read32(core,55)==host.pp_crc && read32(core,56)==host.trn_crc &&
@@ -263,7 +281,7 @@ int main(int argc,char **argv) {
     ok &= read32(core,20)==host.rx_low.bit_count && read32(core,21)==host.rx_low.bit_crc &&
           read32(core,22)==host.rx_high.bit_count && read32(core,23)==host.rx_high.bit_crc &&
           read32(core,32)==1 && read32(core,35)==15 && read32(core,36)==0 &&
-          read32(core,57)==15 && read32(core,58)==0 && read32(core,69)==120 && read32(core,70)==0 && read32(core,73)==host.dil.range_crc && read32(core,75)==31 && read32(core,76)==0 && read32(core,86)==host.p4.mp_crc && read32(core,87)==host.p4.mpa_crc;
+          read32(core,57)==15 && read32(core,58)==0 && read32(core,69)==120 && read32(core,70)==0 && read32(core,73)==host.dil.range_crc && read32(core,75)==63 && read32(core,76)==0 && read32(core,86)==host.p4.mp_crc && read32(core,87)==host.p4.mpa_crc && read32(core,90)==3 && read32(core,99)==DATA_PAYLOAD_HASH;
 #else
     ok &= read32(core,20)==420 && read32(core,21)==0xbf6a621a &&
           read32(core,22)==270 && read32(core,23)==0xd6ac149c &&
@@ -374,7 +392,7 @@ int main(int argc,char **argv) {
         int good=read32(core,58)==k+1 && read32(core,57)==(1u<<k)-1 && read32(core,3)==DONE && read32(core,4)==0;
         printf("ARM downstream %u muted: next phase blocked %s (mask %x fail %u)\n",k,good?"PASS":"FAIL",read32(core,57),read32(core,58));ok &= good;
     }
-    for(unsigned k=0;k<5;k++){
+    for(unsigned k=0;k<6;k++){
         const call_event_t *e=&host.answer.e[13+k];
         core->reset(core);core->setKeys(core,0);
         unsigned target=e->start+4;
@@ -391,6 +409,24 @@ int main(int argc,char **argv) {
         }
         int good=read32(core,76)==k+1 && read32(core,75)==(1u<<k)-1 && read32(core,3)==DONE && read32(core,4)==0;
         printf("ARM Phase 4 %u muted: progression blocked %s (mask %x fail %u)\n",k,good?"PASS":"FAIL",read32(core,75),read32(core,76));ok &= good;
+    }
+    for(unsigned k=0;k<2;k++){
+        const call_event_t *e=&host.answer.e[19+k];
+        core->reset(core);core->setKeys(core,0);
+        unsigned target=e->start+4;
+        for(unsigned i=0;i<1800&&read32(core,1)+200<target;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+        }
+        for(unsigned i=0;i<1000000&&read32(core,1)<target;i++)core->step(core);
+        core->setKeys(core,0x100);
+        for(unsigned i=0;i<350;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+            if(read32(core,91))break;
+        }
+        int good=read32(core,91)!=0 && read32(core,90)==(k?1:0) && read32(core,3)==DONE && read32(core,4)==0;
+        printf("ARM B1/data %u muted: actual data blocked %s (mask %x fail %u)\n",k,good?"PASS":"FAIL",read32(core,90),read32(core,91));ok &= good;
     }
     core->setKeys(core,0);
 #endif

@@ -45,6 +45,7 @@ typedef struct {
     uint32_t down_mask,down_failed,trnd_good,trnd_bad,jd_frames,jd_bad,jdp_good,jdp_bad,jd_mask,jd_params,trnd_crc,jd_crc;
     uint32_t dil_good,dil_bad,dil_exact,dil_ambiguous,dil_range_crc,dil_received;
     uint32_t p4_mask,p4_failed,ri_good,bar_good,trn2_good,trn2_bad,mp_frames,mpa_frames,drn,rate_mask,trn2_crc,mp_crc,mpa_crc;
+    uint32_t ed_good,ed_bad,data_mask,data_failed,b1_good,b1_bad,data_symbols,data_bits,data_frames,data_bytes,data_bad,data_hash,data_stuffed,data_bit_hash;
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -52,7 +53,7 @@ static demo_t tones;
 static unsigned meter_left,meter_right,meter_blocks,meter_cycles;
 static unsigned shown_left,shown_right,shown_cpu,shown_pct;
 static unsigned panel_pending,receiver_pending;
-static unsigned name_stage[2],name_pos[2];
+static unsigned name_stage[2],name_pos[2],name_row[2];
 
 #endif
 __attribute__((section(".romtext"),noinline)) static void pixel(int x,int y,unsigned c)
@@ -111,20 +112,18 @@ static void digit_set(unsigned base,unsigned digit,uint16_t lit)
 }
 /* Chunk each exact signal label into individual characters. Only one
  * seven-row glyph per audio block, with its own cycle-budget check. */
-__attribute__((section(".romtext"),noinline)) static void signal_char(unsigned lane,unsigned pos,char ch)
+__attribute__((section(".romtext"),noinline)) static void signal_row(unsigned lane,unsigned pos,char ch,unsigned row)
 {
     unsigned x=8+lane*120+pos*6,y=103;
     unsigned idx=(unsigned char)ch;
     if(idx<32||idx>90)idx=32;
     unsigned ink=lane?5:1;
-    for(unsigned row=0;row<7;row++){
-        volatile uint16_t *v=VRAM+(y+row)*120+x/2;
-        for(unsigned pair=0;pair<3;pair++){
-            unsigned a=2*pair,b=a+1;
-            unsigned ca=(font5x7[idx-32][a]&(1u<<row))?ink:0;
-            unsigned cb=b<5&&(font5x7[idx-32][b]&(1u<<row))?ink:0;
-            v[pair]=ca|(cb<<8);
-        }
+    volatile uint16_t *v=VRAM+(y+row)*120+x/2;
+    for(unsigned pair=0;pair<3;pair++){
+        unsigned a=2*pair,b=a+1;
+        unsigned ca=(font5x7[idx-32][a]&(1u<<row))?ink:0;
+        unsigned cb=b<5&&(font5x7[idx-32][b]&(1u<<row))?ink:0;
+        v[pair]=ca|(cb<<8);
     }
 }
 static unsigned lane_stage(const call_lane_t *lane){
@@ -133,16 +132,18 @@ static unsigned lane_stage(const call_lane_t *lane){
 static void signal_update(void)
 {
     unsigned now[2]={lane_stage(&tones.caller),lane_stage(&tones.answer)};
+    DEBUG.tx_left_stage=now[0];DEBUG.tx_right_stage=now[1];
     if(tones.stage==DONE)now[0]=now[1]=STAGES;
     for(unsigned lane=0;lane<2;lane++){
-        if(now[lane]!=name_stage[lane]){name_stage[lane]=now[lane];name_pos[lane]=0;}
+        if(now[lane]!=name_stage[lane]){name_stage[lane]=now[lane];name_pos[lane]=name_row[lane]=0;}
         if(name_pos[lane]<18){
             const char *name=now[lane]==STAGES?"ON HOOK":now[lane]==DONE?"SILENCE":
                 now[lane]==UP_DATA?"31K TX FIXTURE":stage_name[now[lane]];
-            unsigned p=name_pos[lane]++;
+            unsigned p=name_pos[lane];
             char ch=' ';
             for(unsigned i=0;i<=p&&name[i];i++)if(i==p)ch=name[i];
-            signal_char(lane,p,ch);
+            signal_row(lane,p,ch,name_row[lane]);
+            if(++name_row[lane]==7){name_row[lane]=0;name_pos[lane]++;}
             return;
         }
     }
@@ -173,14 +174,34 @@ static void phase4_panel(void)
         DEBUG.mp_frames=tones.p4.mp_frames;DEBUG.mpa_frames=tones.p4.mpa_frames;
         DEBUG.drn=tones.p4.drn;DEBUG.rate_mask=tones.p4.rate_mask;
         DEBUG.trn2_crc=tones.p4.trn_crc;DEBUG.mp_crc=tones.p4.mp_crc;DEBUG.mpa_crc=tones.p4.mpa_crc;
+        DEBUG.ed_good=tones.p4.ed_good;DEBUG.ed_bad=tones.p4.ed_bad;
     }else{
         DEBUG.p4_mask=DEBUG.p4_failed=0;
         DEBUG.ri_good=DEBUG.bar_good=DEBUG.trn2_good=DEBUG.trn2_bad=0;
         DEBUG.mp_frames=DEBUG.mpa_frames=DEBUG.drn=DEBUG.rate_mask=0;
         DEBUG.trn2_crc=DEBUG.mp_crc=DEBUG.mpa_crc=0;
+        DEBUG.ed_good=DEBUG.ed_bad=0;
     }
-    for(unsigned n=0;n<5;n++)PAL[143+n]=(DEBUG.p4_mask&(1u<<n))?LIT_R:DIM;
+    for(unsigned n=0;n<6;n++)PAL[143+n]=(DEBUG.p4_mask&(1u<<n))?LIT_R:DIM;
  }
+__attribute__((section(".romtext"),noinline))
+static void data_panel(void)
+{
+    if(tones.data_active){
+        DEBUG.data_mask=tones.data_mask;DEBUG.data_failed=tones.data_failed;
+        DEBUG.b1_good=tones.data.b1_good;DEBUG.b1_bad=tones.data.b1_bad;
+        DEBUG.data_symbols=tones.data.data_symbols;DEBUG.data_bits=tones.data.decoded_bits;
+        DEBUG.data_frames=tones.data.frames;DEBUG.data_bytes=tones.data.bytes;
+        DEBUG.data_bad=tones.data.bad_frames;DEBUG.data_hash=tones.data.byte_hash;
+        DEBUG.data_stuffed=tones.data.stuffed;DEBUG.data_bit_hash=tones.data.bit_hash;
+    }else{
+        DEBUG.data_mask=DEBUG.data_failed=DEBUG.b1_good=DEBUG.b1_bad=0;
+        DEBUG.data_symbols=DEBUG.data_bits=DEBUG.data_frames=DEBUG.data_bytes=0;
+        DEBUG.data_bad=DEBUG.data_hash=DEBUG.data_stuffed=DEBUG.data_bit_hash=0;
+    }
+    PAL[149]=(DEBUG.data_mask&1)?LIT_R:DIM;PAL[150]=(DEBUG.data_mask&2)?LIT_R:DIM;
+}
+
 #endif
 /* Keep receive telemetry and the level/CPU meters on separate audio
  * blocks. This preserves the 32 Hz refresh without stacking their
@@ -222,8 +243,9 @@ static void receiver_panel_update(void)
     DEBUG.dil_good=tones.dil.good;DEBUG.dil_bad=tones.dil.bad;
     DEBUG.dil_exact=tones.dil.exact;DEBUG.dil_ambiguous=tones.dil.ambiguous;
     DEBUG.dil_range_crc=tones.dil.range_crc;DEBUG.dil_received=tones.dil.symbols;
-    if((tones.p4_active&&(tones.p4.mask!=31||DEBUG.p4_mask!=31))||
+    if((tones.p4_active&&(tones.p4.mask!=63||DEBUG.p4_mask!=63))||
        (!tones.p4_active&&(DEBUG.p4_mask||DEBUG.p4_failed||DEBUG.ri_good)))phase4_panel();
+    if((tones.data_active&&(tones.data_mask!=3||DEBUG.data_mask!=3))||(!tones.data_active&&(DEBUG.data_mask||DEBUG.data_failed||DEBUG.b1_good)))data_panel();
     for(unsigned n=0;n<4;n++)PAL[133+n]=(tones.sync_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
     for(unsigned n=0;n<4;n++){
         if(tones.probe_mask&(1u<<n)){DEBUG.probe_energy[n]=tones.probes[n].signal;DEBUG.probe_notches[n]=tones.probes[n].notches;}
@@ -231,8 +253,8 @@ static void receiver_panel_update(void)
         PAL[129+n]=(tones.probe_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
     }
     for(unsigned n=0;n<4;n++)PAL[125+n]=(tones.info_mask&(1u<<n))?(n&1?LIT_R:LIT_L):DIM;
-    PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||DEBUG.p4_failed)?RGB(31,3,3):RGB(31,23,8);
-    PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||DEBUG.p4_failed)?RGB(31,3,3):PAL[0];
+    PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||DEBUG.p4_failed||DEBUG.data_failed)?RGB(31,3,3):RGB(31,23,8);
+    PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||DEBUG.p4_failed||DEBUG.data_failed)?RGB(31,3,3):PAL[0];
 #endif
 }
 static void panel_update(void)
@@ -295,7 +317,8 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     rect(210,61,4,6,135);rect(218,61,4,6,136);
     rect(226,61,4,6,139);rect(234,61,4,6,140);
     rect(226,69,4,6,141);rect(234,69,4,6,142);
-    for(unsigned n=0;n<5;n++)rect(202+8*n,77,4,6,143+n);
+    for(unsigned n=0;n<6;n++)rect(194+8*n,77,4,6,143+n);
+    rect(226,85,4,6,149);rect(234,85,4,6,150);
     text(8,145,"A RESTART B STOP L/R MUTE",2,1);
     text(184,145,"TIMEOUT",124,1);
 #else
@@ -382,7 +405,7 @@ static void reset(void)
 #ifdef GBA_DUPLEX
     meter_left=meter_right=meter_blocks=meter_cycles=0;
     shown_left=shown_right=shown_cpu=shown_pct=0;panel_pending=receiver_pending=1;
-    name_stage[0]=name_stage[1]=STAGES+1;name_pos[0]=name_pos[1]=0;
+    name_stage[0]=name_stage[1]=STAGES+1;name_pos[0]=name_pos[1]=name_row[0]=name_row[1]=0;
 
 #endif
     DEBUG.source_symbols=0; DEBUG.source_crc=tones.source_crc;
@@ -479,13 +502,13 @@ void gba_main(void)
             panel_pending=receiver_pending=1;
         }
         #ifdef GBA_NEGOTIATE
-        if(panel_pending&&(uint16_t)(TM2D-began)<5500){panel_update();panel_pending=0;}
+        if(panel_pending&&(uint16_t)(TM2D-began)<6750){panel_update();panel_pending=0;}
 #else
         if(panel_pending&&(uint16_t)(TM2D-began)<6144){panel_update();panel_pending=0;}
 #endif
         else if(receiver_pending&&(uint16_t)(TM2D-began)<5500){
             receiver_panel_update();receiver_pending=0;
-        }else if((uint16_t)(TM2D-began)<5500)signal_update();
+        }else if((uint16_t)(TM2D-began)<7350)signal_update();
 #endif
         uint32_t elapsed=(uint16_t)(TM2D-began);
 #ifdef GBA_DUPLEX

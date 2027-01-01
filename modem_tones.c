@@ -10,6 +10,9 @@
 #pragma clang section rodata=".romsymbols"
 #endif
 #include "protocol_fixture.h"
+#ifdef GBA_NEGOTIATE
+#include "data_payload.h"
+#endif
 #if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__) && defined(__clang__)
 #pragma clang section rodata=""
 #endif
@@ -196,7 +199,13 @@ static unsigned mapper_group(modem_tones_t *s)
         return b;
     }
     if(s->stage==DATA){
-        unsigned b=(0x7e7e>>(s->flag_pos&7))&63;s->flag_pos+=6;
+        unsigned b=(0x7e7e>>(s->flag_pos&7))&63;
+#ifdef GBA_NEGOTIATE
+        if(s->flag_pos+6<=DATA_PAYLOAD_BITS){
+            b=data_payload[s->msg_pos++];
+        }
+#endif
+        s->flag_pos+=6;
         return b;
     }
     return s->stage==ED?0:63;
@@ -283,6 +292,14 @@ static int pcm_next(modem_tones_t *s)
          * Keep the source DS0 stream untouched and preserve DIL's dynamic
          * range by allowing all 128 magnitudes before 8-bit quantisation. */
         int filtered=(linear+6*s->pcm_prev1+s->pcm_prev2)>>3;
+#ifdef GBA_NEGOTIATE
+        /* Model a separate full-resolution clean virtual line with a
+         * deterministic short echo after B1 starts. Do not expose codewords
+         * or transmitted bits to the receiving side. The audio monitor
+         * keeps its original independent gain and smoothing. */
+        if(s->stage==B1D||s->stage==DATA)
+            s->line_value=linear+((s->stage==B1D&&s->pos==1)?0:(s->pcm_prev1>>3));
+#endif
         s->pcm_prev2=s->pcm_prev1;s->pcm_prev1=linear;
         unsigned shift=s->stage==DIL?8:7;
         int absval=filtered<0?-filtered:filtered;

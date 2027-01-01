@@ -19,7 +19,11 @@ static unsigned slow_bit(unsigned stage,unsigned *msg_pos,unsigned *flag_pos)
         if(++*msg_pos==MP_BITS_N)*msg_pos=0;
         return b;
     }
-    if(stage==DATA){unsigned b=(0x7e>>(*flag_pos&7))&1;(*flag_pos)++;return b;}
+    if(stage==DATA){unsigned b=(0x7e>>(*flag_pos&7))&1;
+#ifdef GBA_NEGOTIATE
+        if(*flag_pos<DATA_PAYLOAD_BITS){b=(data_payload[*flag_pos/6]>>(*flag_pos%6))&1;if(*flag_pos%6==5)(*msg_pos)++;}
+#endif
+        (*flag_pos)++;return b;}
     return stage!=ED;
 }
 static void slow_frame(modem_tones_t *s)
@@ -52,7 +56,7 @@ int main(void)
     for(unsigned i=0;i<16384;i++){
         for(unsigned st=0;st<sizeof modes/sizeof *modes;st++){
             fast.stage=modes[st];fast.scrambler=random32()&0x7fffff;fast.sign=random32()>>31;
-            fast.msg_pos=6*(random32()%(MP_BITS_N/6));fast.flag_pos=random32();
+            fast.msg_pos=6*(random32()%(MP_BITS_N/6));fast.flag_pos=6*(random32()%(DATA_PAYLOAD_BITS/6-7));if(fast.stage==DATA)fast.msg_pos=fast.flag_pos/6;
             slow=fast;
             map_frame(&fast);slow_frame(&slow);
             assert(fast.scrambler==slow.scrambler&&fast.sign==slow.sign&&

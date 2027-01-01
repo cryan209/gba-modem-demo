@@ -36,18 +36,18 @@ static void push(phase4_rx_t *r,const int *v,unsigned len,int *p1,int *p2,unsign
 }
 static void test(unsigned fault)
 {
-    const unsigned total[5]={72,24,1200,192,192};
+    const unsigned total[6]={72,24,1200,192,192,12};
     phase4_rx_t r;phase4_init(&r,total);
     int p1=500,p2=-300;
     unsigned reg=0,sign=0,drn=2+random32()%13,mask=(random32()&8191)|1;
     uint8_t bits[96],alt[96],a[12];
     int v[1200];
-    for(unsigned m=0;m<6;m++){
+    for(unsigned m=0;m<7;m++){
         if(m)phase4_enter(&r);
-        unsigned n=m==5?12:total[m];
+        unsigned n=m==6?2:total[m];
         if(m<2){
             for(unsigned j=0;j<n;j++)v[j]=((j%6<3)^(m==1&&fault!=2))?magnitude(80):-magnitude(80);
-        }else if(m==5){for(unsigned j=0;j<n;j++)v[j]=magnitude(72);}
+        }else if(m==6){for(unsigned j=0;j<n;j++)v[j]=magnitude(72);}
         else{
             mp_make(bits,drn,mask,m==P4_MPA&&fault!=5);
             mp_make(alt,drn,mask^2,m==P4_MPA);
@@ -55,7 +55,7 @@ static void test(unsigned fault)
             for(unsigned j=0;j<n;j+=6){
                 for(unsigned k=0;k<12;k++){
                     unsigned p=(j*2+k)%96;
-                    unsigned b=m==P4_TRN?1:(m==P4_MP&&fault==6&&j>=48)?alt[p]:bits[p];
+                    unsigned b=m==P4_TRN?1:m==P4_ED?0:(m==P4_MP&&fault==6&&j>=48)?alt[p]:bits[p];
                     if(fault==3&&m==P4_TRN&&j==60&&k==7)b=0;
                     a[k]=(b^(reg>>22)^(reg>>17))&1;
                     reg=((reg<<1)|a[k])&0x7fffff;
@@ -68,7 +68,7 @@ static void test(unsigned fault)
         }
         push(&r,v,n,&p1,&p2,fault==1&&m==P4_RI);
     }
-    if(!fault){assert(r.mask==31&&!r.failed&&r.trn_good==2400&&!r.trn_bad&&r.mp_frames==4&&r.mpa_frames==4&&r.drn==drn&&r.rate_mask==mask);}
+    if(!fault){assert(r.mask==63&&!r.failed&&r.trn_good==2400&&!r.trn_bad&&r.mp_frames==4&&r.mpa_frames==4&&r.drn==drn&&r.rate_mask==mask);}
     else {unsigned want=fault<=4?fault:fault==5?5:4;assert(r.failed==want);}
 }
 static void native(const char *path,unsigned start,unsigned ri)
@@ -78,7 +78,7 @@ static void native(const char *path,unsigned start,unsigned ri)
     assert(start+ri+30<n&&ri<16000);
     /* Independently verify captured constant magnitude and reversal. */
     for(unsigned j=0;j<ri+24;j++)assert(d[start+j]==(((j%6<3)^(j>=ri))?0xb1:0x31));
-    unsigned total[5]={ri,24,12,48,48};
+    unsigned total[6]={ri,24,12,48,48,12};
     phase4_rx_t r;phase4_init(&r,total);
     int p1=raw(d[start-1]),p2=raw(d[start-2]);
     for(unsigned j=0;j<ri;j++)v[j]=raw(d[start+j]);
