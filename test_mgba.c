@@ -70,6 +70,9 @@ int main(int argc,char **argv) {
     FILE *wav=fopen(argv[2],"wb+");if(!wav)return 6;
     header(wav,0);
     unsigned nb=0,audio_peak=0, stage=~0u;
+#ifdef GBA_DUPLEX
+    unsigned dial_meter_frames=0, data_meter_frames=0, dual_phase_frames=0, dial_cpu_max=0, data_cpu_max=0, valid_ui=1;
+#endif
     for(unsigned frame=0;frame<2400;frame++) {
         core->runFrame(core);
         short l[4096],r[4096];
@@ -92,6 +95,19 @@ int main(int argc,char **argv) {
             printf("frame %u stage %u samples %u crc %08x deadline %u\n",
                    frame,stage,read32(core,1),read32(core,2),read32(core,4));
         }
+#ifdef GBA_DUPLEX
+        /* Inspect the actual palette and live meter telemetry. Caller must
+         * light alone during dial tone, then both during simultaneous data. */
+        unsigned left_level=read32(core,17),right_level=read32(core,18),load=read32(core,19);
+        valid_ui &= left_level<=12 && right_level<=12 && load<=100;
+        if(current==DIAL && left_level>0 && right_level==0 &&
+           core->busRead16(core,0x05000000+2*16)==(6|(31<<5)|(22<<10))){dial_meter_frames++;if(load>dial_cpu_max)dial_cpu_max=load;}
+        if((current==DATA||current==UP_DATA)&&left_level>0&&right_level>0) {
+            data_meter_frames++;if(load>data_cpu_max)data_cpu_max=load;
+            if(core->busRead16(core,0x05000000+2*(16+5))==(6|(31<<5)|(22<<10)) &&
+               core->busRead16(core,0x05000000+2*(24+5))==(31|(23<<5)|(8<<10)))dual_phase_frames++;
+        }
+#endif
         if(stage==DONE) break;
     }
     fseek(wav,0,SEEK_SET);header(wav,nb);fclose(wav);
@@ -111,6 +127,16 @@ int main(int argc,char **argv) {
 #ifdef GBA_DUPLEX
     printf("Concurrent call samples %u (expected %u)\n",read32(core,12),host.overlap_samples);
     oracle_ok &= read32(core,12)==host.overlap_samples && host.overlap_samples>10000;
+#endif
+    unsigned blocks=read32(core,14), cycles=read32(core,13), maximum=read32(core,15);
+    printf("ARM cycle budget: %u blocks, %.2f%% average, %u/8192 worst (%.2f%%)\n",
+           blocks,blocks?100.0*cycles/blocks/8192:0.0,maximum,100.0*maximum/8192);
+    oracle_ok &= blocks==(count+3)/4 && cycles>0 && maximum<8192;
+#ifdef GBA_DUPLEX
+    printf("Panel: %u refreshes, %u dial-only frames, %u dual-level frames, %u dual-data phase frames\n",
+           read32(core,16),dial_meter_frames,data_meter_frames,dual_phase_frames);
+    printf("Live CPU meter: dial max %u%%, simultaneous data max %u%%\n",dial_cpu_max,data_cpu_max);
+    oracle_ok &= valid_ui && read32(core,16)>400 && dial_meter_frames>10 && data_meter_frames>50 && dual_phase_frames>50 && data_cpu_max>dial_cpu_max;
 #endif
     int ok=oracle_ok && read32(core,0)==0x42415544 && read32(core,1)==count && read32(core,2)==expected &&
            read32(core,3)==DONE && read32(core,4)==0 && read32(core,6)==peak && audio_peak>100;

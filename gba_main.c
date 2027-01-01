@@ -14,6 +14,8 @@
 #define TM0C REG16(0x04000102)
 #define TM1D REG16(0x04000104)
 #define TM1C REG16(0x04000106)
+#define TM2D REG16(0x04000108)
+#define TM2C REG16(0x0400010a)
 #define KEYINPUT REG16(0x04000130)
 #define IF REG16(0x04000202)
 #define IME REG16(0x04000208)
@@ -27,9 +29,15 @@
 typedef struct {
     uint32_t magic, produced, crc, stage, deadline_misses, repeats, peak;
     uint32_t source_symbols, source_crc, up_symbols, up_crc, dil_crc, overlap;
+    uint32_t cycles_total, blocks, cycles_max, ui_updates, left_level, right_level, cpu_percent;
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
+#ifdef GBA_DUPLEX
+static unsigned meter_left,meter_right,meter_blocks,meter_cycles;
+static unsigned shown_left,shown_right,shown_cpu,shown_pct;
+static unsigned panel_pending;
+#endif
 static void pixel(int x,int y,unsigned c)
 {
     if((unsigned)x>=240 || (unsigned)y>=160) return;
@@ -37,7 +45,7 @@ static void pixel(int x,int y,unsigned c)
     uint16_t old=*p;
     *p=(uint16_t)((x&1)?((old&255)|(c<<8)):((old&0xff00)|c));
 }
-static void text(int x,int y,const char *s,unsigned c,int scale)
+__attribute__((noinline)) static void text(int x,int y,const char *s,unsigned c,int scale)
 {
     for(;*s;s++,x+=6*scale) {
         unsigned i=(unsigned char)*s;
@@ -50,23 +58,119 @@ static void text(int x,int y,const char *s,unsigned c,int scale)
                             pixel(x+col*scale+dx,y+row*scale+dy,c);
     }
 }
+#ifdef GBA_DUPLEX
+/* All moving parts use palette entries: the expensive bitmap drawing happens
+ * once at boot, so UI refresh never needs to blit during an audio deadline. */
+#define LPHASE 16
+#define RPHASE 24
+#define LMETER 40
+#define RMETER 56
+#define CMETER 72
+#define CDIGITS 96
+#define LIT_L RGB(6,31,22)
+#define LIT_R RGB(31,23,8)
+#define DIM RGB(9,14,16)
+__attribute__((noinline)) static void rect(int x,int y,int w,int h,unsigned color)
+{
+    for(int j=0;j<h;j++)for(int i=0;i<w;i++)pixel(x+i,y+j,color);
+}
+static void bar(int x,int y,int count,int step,int w,unsigned base)
+{
+    for(int i=0;i<count;i++){PAL[base+i]=DIM;rect(x+i*step,y,w,6,base+i);}
+}
+/* Seven-segment CPU percentage, also implemented entirely in the palette. */
+static void digit_draw(int x,int y,unsigned base)
+{
+    rect(x+1,y,5,1,base+0);rect(x+6,y+1,1,3,base+1);
+    rect(x+6,y+5,1,3,base+2);rect(x+1,y+8,5,1,base+3);
+    rect(x,y+5,1,3,base+4);rect(x,y+1,1,3,base+5);
+    rect(x+1,y+4,5,1,base+6);
+}
+static void digit_set(unsigned base,unsigned digit,uint16_t lit)
+{
+    static const uint8_t segments[]={0x3f,0x06,0x5b,0x4f,0x66,0x6d,0x7d,0x07,0x7f,0x6f,0};
+    unsigned seg=segments[digit];
+    for(unsigned i=0;i<7;i++)PAL[base+i]=(seg&(1u<<i))?lit:PAL[0];
+}
+static unsigned lane_group(const call_lane_t *lane)
+{
+    if(tones.stage==DONE||lane->index>=lane->count)return 6;
+    unsigned q=lane->m.stage;
+    if(q==DONE)return 6;
+    if(q<=CJ||q==CI)return 0;
+    if(q<=INFO_A1)return 1;
+    if(q==DIL)return 3;
+    if(q<=UP_SBAR3)return 2;
+    if(q==DATA||q==UP_DATA)return 5;
+    return 4;
+}
+static void panel_update(void)
+{
+    unsigned l=lane_group(&tones.caller),r=lane_group(&tones.answer);
+    for(unsigned i=0;i<7;i++){
+        PAL[LPHASE+i]=i==l?LIT_L:DIM;
+        PAL[RPHASE+i]=i==r?LIT_R:DIM;
+    }
+    for(unsigned i=0;i<12;i++){
+        PAL[LMETER+i]=i<shown_left?LIT_L:DIM;
+        PAL[RMETER+i]=i<shown_right?LIT_R:DIM;
+    }
+    for(unsigned i=0;i<20;i++)
+        PAL[CMETER+i]=i<shown_cpu?(i<15?LIT_L:LIT_R):DIM;
+    unsigned val=shown_pct,tens=0,hundreds=10;
+    if(val>=100){hundreds=1;val-=100;}
+    while(val>=10){tens++;val-=10;}
+    uint16_t lit=shown_pct>=75?LIT_R:LIT_L;
+    digit_set(CDIGITS,hundreds,lit);
+    digit_set(CDIGITS+7,tens||hundreds==1?tens:10,lit);
+    digit_set(CDIGITS+14,val,lit);
+    /* Red deadline indicator is separate from the load meter. */
+    unsigned miss=DEBUG.deadline_misses;
+    PAL[4]=miss?PAL[0]:LIT_L;
+    PAL[6]=miss?RGB(31,4,4):PAL[0];
+    DEBUG.ui_updates++;DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;DEBUG.cpu_percent=shown_pct;
+}
+static void draw_duplex(void)
+{
+    rect(8,31,224,1,2);
+    text(8,36,"CALLER L / TX",1,1); PAL[5]=LIT_R;
+    text(128,36,"ANSWER R / TX",5,1);
+    static const char *const label[]={"DIAL / V.8","INFO / PROBE","TRAINING","DIL","PHASE 4","DATA","IDLE / END"};
+    for(unsigned i=0;i<7;i++){
+        int y=48+9*i;
+        PAL[LPHASE+i]=DIM; PAL[RPHASE+i]=DIM;
+        rect(8,y,4,6,LPHASE+i); text(15,y,label[i],LPHASE+i,1);
+        rect(128,y,4,6,RPHASE+i); text(135,y,label[i],RPHASE+i,1);
+    }
+    bar(8,113,12,8,6,LMETER);bar(128,113,12,8,6,RMETER);
+    text(8,122,"CPU",2,1);bar(32,122,20,7,5,CMETER);
+    digit_draw(177,121,CDIGITS);digit_draw(186,121,CDIGITS+7);digit_draw(195,121,CDIGITS+14);
+    /* Percent glyph, since the tiny font omits punctuation. */
+    rect(206,122,2,2,2);rect(210,127,2,2,2);
+    pixel(211,122,2);pixel(210,123,2);pixel(209,124,2);pixel(208,125,2);pixel(207,126,2);pixel(206,127,2);
+    text(8,132,"AUDIO DEADLINES",2,1);text(110,132,"OK",4,1);text(134,132,"MISS",6,1);
+    rect(199,132,7,7,4);
+    text(8,145,"A RESTART    B STOP",2,1);
+}
+#endif
 static void draw(void)
 {
     DISPCNT=0x0404; REG16(0x04000020)=0x100; REG16(0x04000026)=0x100;
     for(unsigned i=0;i<240*160/2;i++) VRAM[i]=0;
     PAL[0]=RGB(1,3,5); PAL[1]=RGB(18,31,25); PAL[2]=RGB(13,20,23);
     PAL[3]=RGB(31,23,8);
+#ifdef GBA_DUPLEX
+    text(8,4,"BAUD MODEM",1,2);
+    text(8,22,"V.90 STEREO / SCRIPTED",3,1);
+    draw_duplex();
+#else
     text(12,8,"BAUD MODEM",1,2);
 #ifdef GBA_BIS_ONLY
     text(12,28,"V.8BIS / MRE ESR MS ACK1",2,1);
 #else
     text(12,28,DIL_NAME,2,1);
 #endif
-#ifdef GBA_DUPLEX
-    text(12,40,"CALLER L / ANSWER R - SCRIPTED",3,1);
-#else
     text(12,40,"SCRIPTED LINE - NO REAL CONNECTION",3,1);
-#endif
     static const char *const groups[]={
 #ifdef GBA_BIS_ONLY
         "WAIT","MRE","GAP","ESR","MS V.21H","GAP","ACK V.21L","COMPLETE"
@@ -94,9 +198,11 @@ static void draw(void)
 #endif
     }
     text(12,144,"A RESTART    B STOP",2,1);
+#endif
 }
 static void status(unsigned stage)
 {
+#ifndef GBA_DUPLEX
 #ifdef GBA_BIS_ONLY
     unsigned group=stage>=BIS_END?7:stage-BIS_WAIT;
 #else
@@ -105,6 +211,8 @@ static void status(unsigned stage)
 #endif
     for(unsigned i=0;i<8;i++)PAL[10+i]=i==group?ACTIVE:i<group?FINISHED:MUTED;
     for(unsigned i=0;i<STAGES;i++)PAL[32+i]=i==stage?ACTIVE:i<stage?FINISHED:MUTED;
+
+#endif
     DEBUG.stage=stage;
 }
 static void reset(void)
@@ -112,13 +220,19 @@ static void reset(void)
     demo_reset(&tones);
     DEBUG.produced=0; DEBUG.crc=UINT32_C(2166136261);
     DEBUG.peak=0; DEBUG.deadline_misses=0; DEBUG.repeats++;
+    DEBUG.cycles_total=0;DEBUG.blocks=0;DEBUG.cycles_max=0;
+    DEBUG.ui_updates=0;DEBUG.left_level=0;DEBUG.right_level=0;DEBUG.cpu_percent=0;
+#ifdef GBA_DUPLEX
+    meter_left=meter_right=meter_blocks=meter_cycles=0;
+    shown_left=shown_right=shown_cpu=shown_pct=0;panel_pending=1;
+#endif
     DEBUG.source_symbols=0; DEBUG.source_crc=tones.source_crc;
     DEBUG.up_symbols=0;DEBUG.up_crc=tones.up_crc;DEBUG.dil_crc=tones.dil_crc;DEBUG.overlap=0;
     status(tones.stage);
 }
 void gba_main(void)
 {
-    IME=0; TM0C=0; TM1C=0;
+    IME=0; TM0C=0; TM1C=0; TM2C=0;
     DEBUG.magic=UINT32_C(0x42415544); DEBUG.repeats=0;
     draw(); reset();
     SOUND_X=0x80; SOUND_BIAS=0x200;
@@ -136,28 +250,30 @@ void gba_main(void)
      * The FIFO's initial 16 zero samples are the only queued audio. */
     IF=TIMER1_BIT;
     TM0D=(uint16_t)-2048; TM1D=(uint16_t)-4; TM1C=0xc4; TM0C=0x80;
+    TM2D=0;TM2C=0x80; /* free-running cycle counter */
     unsigned previous_keys=0;
     for(;;) {
         while(!(IF&TIMER1_BIT)) {}
         IF=TIMER1_BIT;
-        uint32_t word=0;
+        uint16_t began=TM2D;
+        unsigned active=tones.stage!=DONE;
+        uint32_t word=0,crc=DEBUG.crc,produced=DEBUG.produced;
+        unsigned left_peak=0;
 #ifdef GBA_DUPLEX
-        uint32_t word_b=0;
+        uint32_t word_b=0;unsigned right_peak=0;
 #endif
         for(unsigned k=0;k<4;k++) {
             int8_t x=0,y=0;
             if(tones.stage!=DONE) {
                 demo_next(&tones,&x,&y);
-                DEBUG.crc=(DEBUG.crc^(uint8_t)x)*UINT32_C(16777619);
-#ifdef GBA_DUPLEX
-                DEBUG.crc=(DEBUG.crc^(uint8_t)y)*UINT32_C(16777619);
-#endif
-                DEBUG.produced++;
+                crc=(crc^(uint8_t)x)*UINT32_C(16777619);
+                produced++;
                 unsigned peak=(unsigned)(x<0?-(int)x:x);
-                if(peak>DEBUG.peak) DEBUG.peak=peak;
+                if(peak>left_peak)left_peak=peak;
 #ifdef GBA_DUPLEX
+                crc=(crc^(uint8_t)y)*UINT32_C(16777619);
                 peak=(unsigned)(y<0?-(int)y:y);
-                if(peak>DEBUG.peak)DEBUG.peak=peak;
+                if(peak>right_peak)right_peak=peak;
 #endif
             }
             word|=(uint32_t)(uint8_t)x<<(8*k);
@@ -165,6 +281,14 @@ void gba_main(void)
             word_b|=(uint32_t)(uint8_t)y<<(8*k);
 #endif
         }
+        /* Batch slow EWRAM telemetry writes once per four-sample FIFO word. */
+        DEBUG.crc=crc;DEBUG.produced=produced;
+#ifdef GBA_DUPLEX
+        if(left_peak>meter_left)meter_left=left_peak;
+        if(right_peak>meter_right)meter_right=right_peak;
+        if(right_peak>left_peak)left_peak=right_peak;
+#endif
+        if(left_peak>DEBUG.peak)DEBUG.peak=left_peak;
         FIFO_A=word;
 #ifdef GBA_DUPLEX
         FIFO_B=word_b;DEBUG.overlap=tones.overlap_samples;
@@ -176,6 +300,26 @@ void gba_main(void)
         if((keys&1) && !(previous_keys&1)) reset();
         if((keys&2) && !(previous_keys&2)) { tones.stage=DONE; status(DONE); }
         previous_keys=keys;
+        /* Refresh 32 times/sec, and defer palette writes when the audio
+         * block is already expensive. 2048 CPU cycles is a safe UI reserve. */
+#ifdef GBA_DUPLEX
+        if(meter_blocks==64){
+            shown_left=(meter_left*12+127)>>7;shown_right=(meter_right*12+127)>>7;
+            shown_cpu=(meter_cycles*20+262144)>>19;
+            shown_pct=(meter_cycles*100+262144)>>19;
+            if(shown_cpu>20)shown_cpu=20;
+            if(shown_pct>100)shown_pct=100;
+            meter_left=meter_right=meter_blocks=meter_cycles=0;
+            panel_pending=1;
+        }
+        if(panel_pending&&(uint16_t)(TM2D-began)<6144){panel_update();panel_pending=0;}
+#endif
+        uint32_t elapsed=(uint16_t)(TM2D-began);
+#ifdef GBA_DUPLEX
+        meter_cycles+=elapsed;meter_blocks++;
+#endif
+        if(active){DEBUG.cycles_total+=elapsed;DEBUG.blocks++;
+            if(elapsed>DEBUG.cycles_max)DEBUG.cycles_max=elapsed;}
         if(IF&TIMER1_BIT) DEBUG.deadline_misses++;
     }
 }

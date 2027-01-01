@@ -200,16 +200,41 @@ closed-loop bearer. A Jan 1 run connected at 13.36 s (56,000 downstream,
 and completed release by 18.54 s. Raw streams, logs and timing report are
 saved locally; none of those waveform recordings are committed to Git.
 
-## Performance
+## Live front panel and performance (v0.2.0)
 
-In an instrumented mGBA run of the simultaneous full-call demo, the
-16.777216 MHz ARM7 spent about 34.8% of its four-sample processing budget
-on average, with a 89.7% peak (7,352 of 8,192 CPU cycles). No missed audio
-deadlines were observed. These figures measure time spent producing
-audio and updating status, not CPU utilization including the busy-wait
-loop. This does not include a modem receiver or adaptive equalizer.
-The release ROM is approximately 50 KiB; code/data/BSS occupy 25.8 KiB
-of IWRAM, with 4 KiB reserved for the stack.
+The stereo ROM now shows independent caller and answerer phase indicators,
+12-segment peak signal meters, a 20-segment CPU meter with numeric
+percentage, and a green/red audio deadline indicator. The signal meters
+show the peak generated 8-bit PCM magnitude over the last 256 samples
+(31.25 ms). This is not a received line level. The CPU meter measures
+the actual audio/status processing time over the same window, excluding
+the busy-wait loop; it is not whole-system utilization.
+
+All animation is palette-only after the initial screen is drawn.
+Palette updates are deferred whenever the current four-sample audio block
+has consumed 6,144 or more of its 8,192 cycle budget. Per-sample diagnostic
+CRC and count updates are accumulated in registers, then written to EWRAM
+once per four-sample block.
+
+Fresh mGBA regressions measured:
+
+| Metric | v0.1.0 instrumented reference | v0.2.0 |
+| --- | ---: | ---: |
+| Mean active processing load | 34.8% | 32.49% |
+| Worst four-sample block | 7,352 cycles (89.7%) | 6,551 cycles (79.97%) |
+| Missed audio deadlines | 0 | 0 |
+| Stereo sample CRC | `9dfea562` | `9dfea562` |
+
+These are emulated ARM7 timer measurements, not physical hardware
+benchmarks. The v0.2.0 test checks the actual GBA palette and meter
+telemetry, including caller-only dial tone and simultaneous data
+activity on both lanes. It observed 563 panel updates, 119 frames with
+both data stage indicators lit, and a live CPU meter rising from 17%
+during dial tone to 70% during simultaneous data. The measured full
+call still produces 143,828 stereo sample frames, all protocol symbol
+checksums remain exact, and the keypad restart/stop/repeat test passes.
+The full receiver and adaptive equalization are still outside the
+scope of this transmitter-only demo.
 
 ## Source and license
 
