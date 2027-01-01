@@ -36,6 +36,7 @@ typedef struct {
     uint32_t rx_low_bits,rx_low_crc,rx_high_bits,rx_high_crc,rx_low_bytes,rx_low_byte_crc,rx_high_bytes,rx_high_byte_crc;
     uint32_t rx_ci,rx_cm,rx_jm,rx_cj,v8_result,tx_left_stage,tx_right_stage;
     uint32_t info_mask,info_failed;
+    uint32_t probe_mask,probe_failed,probe_energy[4],probe_notches[4];
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -186,9 +187,15 @@ static void panel_update(void)
 #ifdef GBA_NEGOTIATE
     DEBUG.v8_result=tones.v8_result;
     DEBUG.info_mask=tones.info_mask; DEBUG.info_failed=tones.info_failed;
+    DEBUG.probe_mask=tones.probe_mask; DEBUG.probe_failed=tones.probe_failed;
+    for(unsigned n=0;n<4;n++){
+        if(tones.probe_mask&(1u<<n)){DEBUG.probe_energy[n]=tones.probes[n].signal;DEBUG.probe_notches[n]=tones.probes[n].notches;}
+        else DEBUG.probe_energy[n]=DEBUG.probe_notches[n]=0;
+        PAL[129+n]=(tones.probe_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
+    }
     for(unsigned n=0;n<4;n++)PAL[125+n]=(tones.info_mask&(1u<<n))?(n&1?LIT_R:LIT_L):DIM;
-    PAL[3]=(tones.v8_result==2||tones.info_failed)?RGB(31,3,3):RGB(31,23,8);
-    PAL[124]=(tones.v8_result==2||tones.info_failed)?RGB(31,3,3):PAL[0];
+    PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed)?RGB(31,3,3):RGB(31,23,8);
+    PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed)?RGB(31,3,3):PAL[0];
 #endif
     DEBUG.tx_left_stage=lane_stage(&tones.caller);DEBUG.tx_right_stage=lane_stage(&tones.answer);
     DEBUG.ui_updates++;DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;DEBUG.cpu_percent=shown_pct;
@@ -217,8 +224,10 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     text(8,132,"AUDIO DEADLINES",2,1);text(110,132,"OK",4,1);text(134,132,"MISS",6,1);
     rect(199,132,7,7,4);
     #ifdef GBA_NEGOTIATE
-    rect(108,53,4,6,125);rect(116,53,4,6,127);
-    rect(228,53,4,6,126);rect(235,53,4,6,128);
+    rect(90,53,4,6,125);rect(98,53,4,6,127);
+    rect(210,53,4,6,126);rect(218,53,4,6,128);
+    rect(106,53,4,6,129);rect(114,53,4,6,130);
+    rect(226,53,4,6,131);rect(234,53,4,6,132);
     text(8,145,"A RESTART B STOP L/R MUTE",2,1);
     text(184,145,"TIMEOUT",124,1);
 #else
@@ -235,7 +244,7 @@ __attribute__((section(".romtext"),noinline)) static void draw(void)
 #ifdef GBA_DUPLEX
     text(8,4,"BAUD MODEM",1,2);
     #ifdef GBA_NEGOTIATE
-    text(8,22,"V.8 + INFO LIVE",3,1);
+    text(8,22,"V.8 INFO PROBE LIVE",3,1);
 #else
     text(8,22,"V.90 STEREO / SCRIPTED",3,1);
 #endif
@@ -398,7 +407,11 @@ void gba_main(void)
             meter_left=meter_right=meter_blocks=meter_cycles=0;
             panel_pending=1;
         }
+        #ifdef GBA_NEGOTIATE
+        if(panel_pending&&(uint16_t)(TM2D-began)<5500){panel_update();panel_pending=0;}
+#else
         if(panel_pending&&(uint16_t)(TM2D-began)<6144){panel_update();panel_pending=0;}
+#endif
         else if((uint16_t)(TM2D-began)<5500)signal_update();
 #endif
         uint32_t elapsed=(uint16_t)(TM2D-began);

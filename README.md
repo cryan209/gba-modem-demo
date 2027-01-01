@@ -2,7 +2,7 @@
 
 A bare-metal ARM7TDMI dial-up modem sound synthesizer for the Game Boy
 Advance. The main ROM carries out receiver-driven V.8 startup followed
-by a V.90 Phase 2 INFO receiver and scripted probing/Phase 3–4 sequence and simultaneous data-mode sounds.
+by a V.90 Phase 2 INFO/probe receiver and scripted Phase 3–4 sequence and simultaneous data-mode sounds.
 There are no prerecorded audio samples, no external line audio and no
 actual telephone or network connection. The stereo ROM also contains a
 live fixed-point V.21 receiver which demodulates its internal V.8 signals.
@@ -31,7 +31,7 @@ presents both sides of a simulated V.90 startup, from dial tone to
 downstream data-mode flags. Most stages are presented successively in mono, with the answer tone
 remaining audible during the initial CM and Ri continuing while CPt is
 transmitted. The original stereo monitor used a fixed schedule; the main v0.4.0 ROM
-uses actual V.8 receiver results to advance startup. From v0.13.0, all four V.90 Phase 2 INFO messages must also decode successfully before training. Probes and Phases 3–4 remain scripted. A gentle three-tap FIR on the digital speaker
+uses actual V.8 receiver results to advance startup. From v0.13.0, all four V.90 Phase 2 INFO messages must also decode successfully before training. Since v0.15.0, probe spectra and L1/L2 power ratios are also validated, while probe timing and Phases 3–4 remain scripted. A gentle three-tap FIR on the digital speaker
 monitor and full-range DIL scaling reduce the harshness and avoid clipping;
 the DS0 codeword stream is unmodified.
 
@@ -796,3 +796,37 @@ Peak ARM7 measured load 88.28%, zero audio deadlines missed in all
 four playback modes with the log open during training. Source CRCs remain exact; independent speaker correlations remain above 0.99. This is
 real receive analysis of playback, not a live V.34/V.90/V.92 modem,
 not full training/retrain and not physical hardware qualification.
+
+## Live line-probe qualification (v0.15.0)
+
+The main full-call ROM now qualifies both sides' L1/L2 using the
+received PCM, independently of the transmitter's oscillator phases.
+The fixed-point Goertzel receiver measures five frequencies at once
+over five 164-sample windows at 8192 Hz (about 100 ms). It examines
+all 21 active carriers and four intentional gaps (900, 1200, 1800,
+2400 Hz). A broad, balanced spectral comb with low energy in the
+gaps must be detected, and each lane's L1/L2 measured energy ratio
+must be between 2 and 8 (nominal 4, i.e. 6 dB). These are practical
+local qualification thresholds, not full ITU line/channel estimation.
+
+The four lamps beside each endpoint's INFO/PROBE line are INFO0,
+INFO1, L1 and L2, in that order. A missing probe prevents all later
+training/data phases. Receive windows and transmitter pacing remain
+locally scheduled; INFO1 still carries the reference parameters rather
+than adapting rate selection to the measured spectral response.
+
+- Actual ARM7 measured analog L1/L2 energies 141524/34728
+  (ratio 4.075); digital 64322/16070 (ratio 4.003).
+- All four separate shoulder-button probe mutes block Phase 3; all
+  four INFO mutes and both V.8 ARM mute cases still pass.
+- 40 independent randomized combs and 240 negative controls (silence,
+  one tone, noise, half band, missing carrier, filled gaps).
+- Broad scans of actual native V.34/V.90/V.92 call recordings qualify
+  both directions, with L1/L2 energy ratios 3.72–3.90. This confirms
+  the same receiver can characterize their common probes offline; the
+  main live controller is still the V.90 fixture.
+- 144544 sample frames and source CRCs unchanged, 6742/8192 cycles
+  peak (82.30%), zero audio misses in mGBA. Physical hardware not tested.
+
+The next work is actual Phase 3 training/synchronization and adaptive
+rate selection, and live V.34/V.92 controllers.

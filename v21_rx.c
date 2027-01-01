@@ -2,6 +2,11 @@
 #define RATE 8192u
 #define BAUD 300u
 #define FNV UINT32_C(16777619)
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+#define V21_COLD __attribute__((section(".romtext"),noinline))
+#else
+#define V21_COLD
+#endif
 static const int8_t sin64[64]={0,12,25,37,49,60,71,81,90,98,106,112,117,122,125,126,127,126,125,122,117,112,106,98,90,81,71,60,49,37,25,12,0,-12,-25,-37,-49,-60,-71,-81,-90,-98,-106,-112,-117,-122,-125,-126,-127,-126,-125,-122,-117,-112,-106,-98,-90,-81,-71,-60,-49,-37,-25,-12};
 static void reset_burst(v21_rx_t *s)
 {
@@ -14,7 +19,7 @@ static void reset_burst(v21_rx_t *s)
 #if defined(GBA_V32_LIVE) && defined(__arm__) && !defined(__APPLE__)
 __attribute__((section(".romtext"),noinline))
 #endif
-void v21_rx_init_profile(v21_rx_t *s,unsigned high,unsigned rate,unsigned menu_len)
+V21_COLD void v21_rx_init_profile(v21_rx_t *s,unsigned high,unsigned rate,unsigned menu_len)
 {
     reset_burst(s);s->high=high;
     s->rate=rate==8000?8000:8192;s->menu_len=menu_len==6?6:8;
@@ -26,7 +31,7 @@ void v21_rx_init_profile(v21_rx_t *s,unsigned high,unsigned rate,unsigned menu_l
 #if defined(GBA_V32_LIVE) && defined(__arm__) && !defined(__APPLE__)
 __attribute__((section(".romtext"),noinline))
 #endif
-void v21_rx_init(v21_rx_t *s,unsigned high){v21_rx_init_profile(s,high,8192,8);}
+V21_COLD void v21_rx_init(v21_rx_t *s,unsigned high){v21_rx_init_profile(s,high,8192,8);}
 static void accept_byte(v21_rx_t *s,unsigned byte)
 {
     if(s->frame_pos==0){
@@ -117,7 +122,7 @@ unsigned v21_v90_offer(const v21_rx_t *s,unsigned pcm_role)
 
 /* Validate the recovered six-byte V.32bis/V.22bis demo offer.
  * Not a generic variable length V.8 parser. */
-unsigned v21_v32bis_offer(const v21_rx_t *s){
+V21_COLD unsigned v21_v32bis_offer(const v21_rx_t *s){
     const uint8_t *m=s->last_menu;
     return s->menu_len==6&&s->menu_matches>=2&&m[0]==0xe0&&m[1]==0xc1&&
         m[2]==0x05&&m[3]==0x13&&m[4]==0x10&&m[5]==0x2a;
@@ -128,7 +133,7 @@ unsigned v21_v32bis_offer(const v21_rx_t *s){
 #if defined(GBA_V32_LIVE) && defined(__arm__) && !defined(__APPLE__)
 __attribute__((section(".romtext"),noinline))
 #endif
-void answer_tone_init_rate(answer_tone_rx_t *s,unsigned rate)
+V21_COLD void answer_tone_init_rate(answer_tone_rx_t *s,unsigned rate)
 {
     s->step=rate==8000?STEP8(2100):2100u<<19;
     s->phase=s->energy=s->count=s->consecutive=s->detected=0;
@@ -137,7 +142,7 @@ void answer_tone_init_rate(answer_tone_rx_t *s,unsigned rate)
 #if defined(GBA_V32_LIVE) && defined(__arm__) && !defined(__APPLE__)
 __attribute__((section(".romtext"),noinline))
 #endif
-void answer_tone_init(answer_tone_rx_t *s){answer_tone_init_rate(s,8192);}
+V21_COLD void answer_tone_init(answer_tone_rx_t *s){answer_tone_init_rate(s,8192);}
 void answer_tone_push(answer_tone_rx_t *s,int8_t x)
 {
     if(s->detected)return;

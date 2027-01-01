@@ -28,7 +28,12 @@
 #define RI_DURATION RI_LEAD
 #define UP_DATA_DURATION 0
 #endif
-const uint32_t stage_samples[STAGES] = {
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+#define STAGE_STORAGE __attribute__((section(".romsymbols")))
+#else
+#define STAGE_STORAGE
+#endif
+const uint32_t stage_samples[STAGES] STAGE_STORAGE = {
     MS(800),MS(640),MS(1800),MS(2700),MS(900),MS(900),MS(100),
     INFO_COUNT(INFO0A_N),INFO_COUNT(INFO0D_N),MS(240),MS(240),
     MS(160),MS(400),PCM_COUNT(1280),PCM_COUNT(3200),INFO_COUNT(INFO1D_N),INFO_COUNT(INFO1A_N),
@@ -41,7 +46,7 @@ const uint32_t stage_samples[STAGES] = {
     PCM_COUNT(12),PCM_COUNT(288),PCM_COUNT(DATA_SAMPLES),MS(500),
     MS(400),MS(500),MS(75),MS(400),SYMBOLS(BIS_MS_N,300),MS(75),SYMBOLS(BIS_ACK_N,300),MS(500),UP_DATA_DURATION,MS(400),0
 };
-const char *const stage_name[STAGES] = {
+const char *const stage_name[STAGES] STAGE_STORAGE = {
     "DIAL TONE","DTMF 2900","WAIT ANSWER","V.8 ANSAM","V.21 CM","V.21 JM","V.21 CJ",
     "INFO0A","INFO0D","TONE A","TONE B","L1 PROBE","L2 PROBE","PCM L1","PCM L2","INFO1D","INFO1A",
     "UP S","UP S BAR","UP PP","UP TRN","UP JA","V.90 SD","SD BAR","TRN1D","JD",

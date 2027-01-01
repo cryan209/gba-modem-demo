@@ -80,6 +80,7 @@ void duplex_reset(duplex_call_t *s)
     answer_tone_init(&s->tone);
     s->caller_v8=s->answer_v8=s->v8_result=s->mute=0;
     s->info_mask=s->info_failed=0;
+    s->probe_index=s->probe_mask=s->probe_failed=0;
     s->v8_end=UINT32_MAX;
     s->end=t+MS(12000);
 #else
@@ -158,6 +159,31 @@ static void receive_info(duplex_call_t *s,int8_t left,int8_t right)
     }
 }
 
+/* Probe windows are locally timed; a real spectrum and actual L1/L2
+ * energy ratio must qualify before the next stage is allowed to begin. */
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
+static void receive_probe(duplex_call_t *s,int8_t left,int8_t right)
+{
+    unsigned n=s->probe_index,t=s->t-1;
+    const call_event_t *e=n<2?&s->caller.e[7+n]:&s->answer.e[4+n-2];
+    if(t<e->start+64)return; /* settle edge before spectrum acquisition */
+    if(t==e->start+64)probe_rx_init(&s->probe);
+    if(!s->probe.done)probe_rx_push(&s->probe,(s->mute&(n<2?1u:2u))?0:(n<2?left:right));
+    if(s->probe.done&&t==e->start+64+5*PROBE_BLOCK+16){
+        probe_rx_result(&s->probe,&s->probes[n]);
+        if(s->probes[n].valid&&
+            (!(n&1)||(s->probes[n-1].signal>2*s->probes[n].signal&&s->probes[n-1].signal<8*s->probes[n].signal)))
+            s->probe_mask|=1u<<n;
+    }
+    if(t+1==e->end){
+        if(!(s->probe_mask&(1u<<n))){
+            s->probe_failed=n+1;s->end=s->t;s->stage=DONE;
+        }else s->probe_index++;
+    }
+}
+
 #endif
 static int8_t lane_sample(call_lane_t *lane,uint32_t t,unsigned *active)
 {
@@ -192,7 +218,10 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
     if(s->t>s->caller.e[1].end){
 #ifdef GBA_NEGOTIATE
         if(s->t<=s->v8_end)negotiate(s,*left,*right);
-        else if(s->v8_result==1 && s->info_mask!=15)receive_info(s,*left,*right);
+        else if(s->v8_result==1){
+            if(s->info_mask!=15)receive_info(s,*left,*right);
+            if(!s->info_failed&&s->probe_index<4&&s->t>s->caller.e[7].start)receive_probe(s,*left,*right);
+        }
 #else
         if(s->stage<=CJ||s->stage==CI){
             v21_rx_push(&s->rx_low,*left);v21_rx_push(&s->rx_high,*right);
