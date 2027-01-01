@@ -9,6 +9,9 @@
 #include <mgba/core/blip_buf.h>
 #include "demo.h"
 #include "protocol_fixture.h"
+#ifdef GBA_DUPLEX
+#include "font5x7.h"
+#endif
 #define BASE 0x02000000u
 #define AUDIO_RATE 32768
 #ifdef GBA_DUPLEX
@@ -28,6 +31,29 @@ static void header(FILE *f,unsigned n) {
     put32(f,AUDIO_RATE*2*CHANNELS); put16(f,2*CHANNELS); put16(f,16); fwrite("data",1,4,f); put32(f,n*2*CHANNELS);
 }
 static unsigned read32(struct mCore *c,unsigned n) {return c->busRead32(c,BASE+4*n);}
+#ifdef GBA_DUPLEX
+static int signal_text(struct mCore *c,unsigned lane,const char *label){
+    unsigned ink=lane?5:1,n=strlen(label);
+    for(unsigned j=0;j<18;j++){
+        unsigned ch=j<n?(unsigned char)label[j]:' ';
+        for(unsigned y=0;y<7;y++)for(unsigned x=0;x<6;x+=2){
+            unsigned a=x<5&&(font5x7[ch-32][x]&(1u<<y))?ink:0;
+            unsigned b=x+1<5&&(font5x7[ch-32][x+1]&(1u<<y))?ink:0;
+            unsigned addr=0x06000000+2*((103+y)*120+(8+lane*120+j*6+x)/2);
+            if(c->busRead16(c,addr)!=(a|(b<<8)))return 0;
+        }
+    }
+    return 1;
+}
+static void screen(const color_t *v,const char *wav){
+    char path[4096];snprintf(path,sizeof path,"%s.panel.ppm",wav);
+    FILE *f=fopen(path,"wb");if(!f)return;
+    fprintf(f,"P6\n240 160\n255\n");for(unsigned i=0;i<240*160;i++){
+        fputc(v[i]&255,f);fputc((v[i]>>8)&255,f);fputc((v[i]>>16)&255,f);
+    }
+    fclose(f);
+}
+#endif
 int main(int argc,char **argv) {
     if(argc!=3) return 2;
     demo_t host; demo_reset(&host);
@@ -71,6 +97,7 @@ int main(int argc,char **argv) {
     header(wav,0);
     unsigned nb=0,audio_peak=0, stage=~0u;
 #ifdef GBA_DUPLEX
+    unsigned dil_label_frames=0,data_label_frames=0;
     unsigned dial_meter_frames=0, data_meter_frames=0, dual_phase_frames=0, dial_cpu_max=0, data_cpu_max=0, valid_ui=1;
 #endif
     for(unsigned frame=0;frame<2400;frame++) {
@@ -100,6 +127,10 @@ int main(int argc,char **argv) {
          * light alone during dial tone, then both during simultaneous data. */
         unsigned left_level=read32(core,17),right_level=read32(core,18),load=read32(core,19);
         valid_ui &= left_level<=12 && right_level<=12 && load<=100;
+        if(read32(core,34)==DIL&&signal_text(core,1,"DIL"))dil_label_frames++;
+        if(read32(core,33)==UP_DATA&&read32(core,34)==DATA&&signal_text(core,0,"31K TX FIXTURE")&&signal_text(core,1,"DATA 56K")){
+            data_label_frames++;if(data_label_frames==10)screen(video,argv[2]);
+        }
         if(current==DIAL && left_level>0 && right_level==0 &&
            core->busRead16(core,0x05000000+2*16)==(6|(31<<5)|(22<<10))){dial_meter_frames++;if(load>dial_cpu_max)dial_cpu_max=load;}
         if((current==DATA||current==UP_DATA)&&left_level>0&&right_level>0) {
@@ -166,6 +197,8 @@ int main(int argc,char **argv) {
     printf("Panel: %u refreshes, %u dial-only frames, %u dual-level frames, %u dual-data phase frames\n",
            read32(core,16),dial_meter_frames,data_meter_frames,dual_phase_frames);
     printf("Live CPU meter: dial max %u%%, simultaneous data max %u%%\n",dial_cpu_max,data_cpu_max);
+    printf("Exact VRAM signal labels: %u DIL frames, %u data frames\n",dil_label_frames,data_label_frames);
+    oracle_ok &= dil_label_frames>10&&data_label_frames>10;
     oracle_ok &= valid_ui && read32(core,16)>400 && dial_meter_frames>10 && data_meter_frames>50 && dual_phase_frames>50 && data_cpu_max>dial_cpu_max;
 #endif
     int ok=oracle_ok && read32(core,0)==0x42415544 && read32(core,1)==count && read32(core,2)==expected &&

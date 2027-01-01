@@ -4,6 +4,7 @@
 typedef struct {
     uint32_t reg,phase,train_crc,data_crc;
     unsigned role,ev,pos,train_count,data_count,diff,conv,baud;
+    unsigned stream,pattern,prbs;
     int16_t i[9],q[9];
 } v32_lane_t;
 typedef struct {
@@ -14,6 +15,12 @@ typedef struct {
 } v32_live_t;
 void v32_live_start(v32_live_t *s,unsigned mode);
 void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b);
+/* On-screen states describe actual transmitter state, never received carrier. */
+enum { V32_IDLE, V32_DIAL, V32_CI, V32_MENU, V32_CJ, V32_AC,
+       V32_SYNC, V32_TRN, V32_RATE, V32_B1, V32_DATA, V32_PHASES };
+enum { V32_PRBS, V32_ALT, V32_FLAGS };
+unsigned v32_live_phase(const v32_live_t *s,unsigned role);
+void v32_live_set_pattern(v32_live_t *s,unsigned pattern);
 /* Public, directly testable transmitter symbol and 8kHz sample paths. */
 void v32_lane_start(v32_lane_t *s,unsigned role);
 unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im);

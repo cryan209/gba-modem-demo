@@ -398,7 +398,7 @@ and compare their signals with these reference calls.
 ![V.32bis live transmitter data mode in mGBA](docs/gba-v32bis-live.png)
 
 This is a separate small cartridge with **no recorded PCM**. A starts or
-restarts, B stops. Both line sides generate actual signals on the ARM7:
+restarts, B stops. AUTO mode reproduces the bounded native fixture. Both line sides generate actual signals on the ARM7:
 
 - Dial tone / DTMF 2900, ANSam and V.21 CI/CM/JM/CJ with the six-octet
   V.32bis/V.22bis offer recovered from a native call.
@@ -442,3 +442,42 @@ Seven training/caller-data windows correlate 0.978–0.983 with the native
 G.711 waveform using a single speaker FIFO delay. 36.38% average and
 59.46% peak audio processing budget; zero missed deadlines. ROM ~21 KiB.
 The actual V.32bis receiver and responsive handshake remain future work.
+
+
+## Interactive front panels (v0.7.0)
+
+**[Download the interactive V.32bis ROM](https://github.com/cryan209/gba-modem-demo/releases/download/v0.7.0/baud-modem-v32bis-live.gba)**
+
+- **Select** switches AUTO/HOLD while on hook. HOLD is the default. In AUTO the original
+  finite trace is synthesized. HOLD uses the same training sequence, then
+  runs the actual V.32bis transmitter continuously until **B** hangs up.
+- **A** dials or restarts. In HOLD, the D-pad cycles the caller's input
+  between a live PRBS15 generator, alternating bits, and HDLC idle flags.
+  The answering transmitter supplies idle flags. Input changes feed the
+  scrambler and trellis without resetting either transmitter or its carrier.
+- Each side has its own active signal indication (CI/ANSam, CM/JM, A/C,
+  S/S-bar, TRN, R/E, B1, data), six-digit running symbol count
+  (including scheduled quiet symbols, saturates at 999999),
+  and measured outgoing signal peak. This does not imply received carrier.
+- The V.90 stereo ROMs show exact current transmit signal names for both
+  paths, e.g. INFO0, PP, TRN, DIL, CP, MP and data. The upstream data
+  coordinate fixture is clearly distinguished from a live data mapper.
+  This preserves receiver-driven V.8 in the negotiated cartridge;
+  subsequent V.90 training is still scripted.
+
+The V.90 display updates at most one small letter per spare audio block.
+The V.32bis panel uses palette changes for its dynamic indicators.
+Both are based on the active generator state, not an audio file or a
+wall-clock animation. The comparison cartridge remains a labeled capture
+player. None of the ROMs has external line input or a real network
+connection, and V.32bis training does not yet depend on received signals.
+
+
+mGBA v0.7 regression: the finite V.32bis source and speaker CRCs are
+unchanged, including all 8,824 native caller symbols. The interactive
+run generates over 131,000 data symbols per direction (more than a minute
+of total call time), switches through all three sources and agrees with
+host sample CRCs at the exact keypad-change times. Zero audio deadline
+misses, worst block below 70% of budget. The V.90 full-call regression
+checks actual VRAM labels during DIL and concurrent data, all 960 V.8
+bits and both receiver-mute timeout controls; zero audio deadline misses.

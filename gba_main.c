@@ -34,7 +34,7 @@ typedef struct {
     uint32_t source_symbols, source_crc, up_symbols, up_crc, dil_crc, overlap;
     uint32_t cycles_total, blocks, cycles_max, ui_updates, left_level, right_level, cpu_percent;
     uint32_t rx_low_bits,rx_low_crc,rx_high_bits,rx_high_crc,rx_low_bytes,rx_low_byte_crc,rx_high_bytes,rx_high_byte_crc;
-    uint32_t rx_ci,rx_cm,rx_jm,rx_cj,v8_result;
+    uint32_t rx_ci,rx_cm,rx_jm,rx_cj,v8_result,tx_left_stage,tx_right_stage;
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -42,6 +42,7 @@ static demo_t tones;
 static unsigned meter_left,meter_right,meter_blocks,meter_cycles;
 static unsigned shown_left,shown_right,shown_cpu,shown_pct;
 static unsigned panel_pending;
+static unsigned name_stage[2],name_pos[2];
 
 #endif
 __attribute__((section(".romtext"),noinline)) static void pixel(int x,int y,unsigned c)
@@ -98,6 +99,44 @@ static void digit_set(unsigned base,unsigned digit,uint16_t lit)
     unsigned seg=segments[digit];
     for(unsigned i=0;i<7;i++)PAL[base+i]=(seg&(1u<<i))?lit:PAL[0];
 }
+/* Chunk each exact signal label into individual characters. Only one
+ * seven-row glyph per audio block, with its own cycle-budget check. */
+__attribute__((section(".romtext"),noinline)) static void signal_char(unsigned lane,unsigned pos,char ch)
+{
+    unsigned x=8+lane*120+pos*6,y=103;
+    unsigned idx=(unsigned char)ch;
+    if(idx<32||idx>90)idx=32;
+    unsigned ink=lane?5:1;
+    for(unsigned row=0;row<7;row++){
+        volatile uint16_t *v=VRAM+(y+row)*120+x/2;
+        for(unsigned pair=0;pair<3;pair++){
+            unsigned a=2*pair,b=a+1;
+            unsigned ca=(font5x7[idx-32][a]&(1u<<row))?ink:0;
+            unsigned cb=b<5&&(font5x7[idx-32][b]&(1u<<row))?ink:0;
+            v[pair]=ca|(cb<<8);
+        }
+    }
+}
+static unsigned lane_stage(const call_lane_t *lane){
+    return tones.stage==DONE||lane->index>=lane->count?DONE:lane->m.stage;
+}
+static void signal_update(void)
+{
+    unsigned now[2]={lane_stage(&tones.caller),lane_stage(&tones.answer)};
+    if(tones.stage==DONE)now[0]=now[1]=STAGES;
+    for(unsigned lane=0;lane<2;lane++){
+        if(now[lane]!=name_stage[lane]){name_stage[lane]=now[lane];name_pos[lane]=0;}
+        if(name_pos[lane]<18){
+            const char *name=now[lane]==STAGES?"ON HOOK":now[lane]==DONE?"SILENCE":
+                now[lane]==UP_DATA?"31K TX FIXTURE":stage_name[now[lane]];
+            unsigned p=name_pos[lane]++;
+            char ch=' ';
+            for(unsigned i=0;i<=p&&name[i];i++)if(i==p)ch=name[i];
+            signal_char(lane,p,ch);
+            return;
+        }
+    }
+}
 static unsigned lane_group(const call_lane_t *lane)
 {
     if(tones.stage==DONE||lane->index>=lane->count)return 6;
@@ -148,6 +187,7 @@ static void panel_update(void)
     PAL[3]=tones.v8_result==2?RGB(31,3,3):RGB(31,23,8);
     PAL[124]=tones.v8_result==2?RGB(31,3,3):PAL[0];
 #endif
+    DEBUG.tx_left_stage=lane_stage(&tones.caller);DEBUG.tx_right_stage=lane_stage(&tones.answer);
     DEBUG.ui_updates++;DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;DEBUG.cpu_percent=shown_pct;
 }
 __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
@@ -160,7 +200,7 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     text(128,36,"ANSWER R / TX",5,1);
     static const char *const label[]={"DIAL / V.8","INFO / PROBE","TRAINING","DIL","PHASE 4","DATA","IDLE / END"};
     for(unsigned i=0;i<7;i++){
-        int y=48+9*i;
+        int y=45+8*i;
         PAL[LPHASE+i]=DIM; PAL[RPHASE+i]=DIM;
         rect(8,y,4,6,LPHASE+i); text(15,y,label[i],LPHASE+i,1);
         rect(128,y,4,6,RPHASE+i); text(135,y,label[i],RPHASE+i,1);
@@ -257,6 +297,7 @@ static void reset(void)
 #ifdef GBA_DUPLEX
     meter_left=meter_right=meter_blocks=meter_cycles=0;
     shown_left=shown_right=shown_cpu=shown_pct=0;panel_pending=1;
+    name_stage[0]=name_stage[1]=STAGES+1;name_pos[0]=name_pos[1]=0;
 
 #endif
     DEBUG.source_symbols=0; DEBUG.source_crc=tones.source_crc;
@@ -353,6 +394,7 @@ void gba_main(void)
             panel_pending=1;
         }
         if(panel_pending&&(uint16_t)(TM2D-began)<6144){panel_update();panel_pending=0;}
+        else if((uint16_t)(TM2D-began)<5500)signal_update();
 #endif
         uint32_t elapsed=(uint16_t)(TM2D-began);
 #ifdef GBA_DUPLEX

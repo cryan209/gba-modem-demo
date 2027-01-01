@@ -25,6 +25,7 @@ void v32_lane_start(v32_lane_t *s,unsigned role){
     s->phase=0x53333333u; /* 117 degrees; arbitrary absolute carrier phase */
     s->train_crc=s->data_crc=FNV;
     s->role=role;s->ev=s->pos=s->train_count=s->data_count=s->diff=s->conv=s->baud=0;
+    s->stream=s->pattern=0;s->prbs=0x7fff;
     for(unsigned i=0;i<9;i++)s->i[i]=s->q[i]=0;
 }
 unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
@@ -54,13 +55,20 @@ unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
         }
         s->train_crc=(s->train_crc^k)*16777619u;s->train_count++;
         if(++s->pos==e.n){s->pos=0;s->ev++;}
-    }else if(s->data_count<V32_DATA_SYMBOLS){
+    }else if(s->stream||s->data_count<V32_DATA_SYMBOLS){
         unsigned p=s->data_count,q=0;
         for(unsigned i=0;i<6;i++){
             unsigned b=1;
             if(p>=128){
                 unsigned j=(p-128)*6+i;
-                b=s->role?((0x7e>>(j&7))&1):((v32_caller_bits[j>>3]>>(j&7))&1);
+                if(s->role||(s->stream&&s->pattern==V32_FLAGS))b=(0x7e>>(j&7))&1;
+                else if(s->stream){
+                    if(s->pattern==V32_ALT)b=j&1;
+                    else {
+                        b=(s->prbs>>14)&1;
+                        s->prbs=((s->prbs<<1)|(((s->prbs>>14)^(s->prbs>>13))&1))&0x7fff;
+                    }
+                }else b=(v32_caller_bits[j>>3]>>(j&7))&1;
             }
             q|=scramble(s,b)<<i;
         }
@@ -131,6 +139,7 @@ void v32_live_start(v32_live_t *s,unsigned mode){
     s->mode=mode;s->stage=REF_DIAL;s->t=0;s->crc=FNV;s->source_crc=FNV;s->source_count=0;
     s->frac=128;s->source_time=0;s->v8phase[0]=s->v8phase[1]=0;s->x=s->y=0;
     v32_lane_start(&s->lane[0],0);v32_lane_start(&s->lane[1],1);
+    s->lane[0].stream=s->lane[1].stream=!!mode;
 }
 void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
     *a=*b=0;if(s->stage==REF_READY||s->stage==REF_END)return;
@@ -139,17 +148,53 @@ void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
         if(s->frac>=128){
             s->frac-=128;
             unsigned t=s->source_time++;
-            if(t>=SOURCE_END){s->stage=REF_END;return;}
+            if(!s->mode&&t>=SOURCE_END){s->stage=REF_END;return;}
             s->x=t<START_CALL?v8(s,0,t):v32_lane_sample(&s->lane[0]);
             s->y=t<START_ANS?v8(s,1,t):v32_lane_sample(&s->lane[1]);
             s->source_count++;
             s->source_crc=(s->source_crc^(uint8_t)s->x)*16777619u;
             s->source_crc=(s->source_crc^(uint8_t)s->y)*16777619u;
-            if(s->lane[0].data_count==V32_DATA_SYMBOLS&&s->lane[1].data_count==V32_DATA_SYMBOLS)s->stage=REF_RELEASE;
+            if(!s->mode&&s->lane[0].data_count==V32_DATA_SYMBOLS&&s->lane[1].data_count==V32_DATA_SYMBOLS)s->stage=REF_RELEASE;
             else if(s->lane[0].data_count>=128&&s->lane[1].data_count>=128)s->stage=REF_DATA;
             else s->stage=REF_TRAIN;
         }
         *a=s->x;*b=s->y;s->frac+=125;
     }
     s->crc=(s->crc^(uint8_t)*a)*16777619u;s->crc=(s->crc^(uint8_t)*b)*16777619u;s->t++;
+}
+
+void v32_live_set_pattern(v32_live_t *s,unsigned pattern){
+    if(pattern<=V32_FLAGS)s->lane[0].pattern=pattern;
+}
+unsigned v32_live_phase(const v32_live_t *s,unsigned role){
+    if(s->stage==REF_READY||s->stage==REF_END)return V32_IDLE;
+    if(s->stage==REF_DIAL)return role?V32_IDLE:V32_DIAL;
+    unsigned t=s->source_time;
+    if(t<(role?START_ANS:START_CALL)){
+        if(!role){
+            if(t<7840)return V32_IDLE;
+            if(t<20160)return t<11040?V32_CI:V32_IDLE;
+            if(t<31360)return V32_MENU;
+            if(t<32160)return V32_CJ;
+        }else{
+            if(t>=7680&&t<24480)return V32_CI;
+            if(t>=25080&&t<V8_ANSWER_END)return V32_MENU;
+        }
+        return V32_IDLE;
+    }
+    const v32_lane_t *lane=&s->lane[role];
+    const event_t *events=role?answer:caller;
+    unsigned n=role?sizeof answer/sizeof*answer:sizeof caller/sizeof*caller;
+    if(lane->ev<n){
+        switch(events[lane->ev].kind){
+        case A:case C:case AC:case CA:return V32_AC;
+        case Z:return V32_IDLE;
+        case S:return V32_SYNC;
+        case COND:return lane->pos<272?V32_SYNC:V32_TRN;
+        case R:case R3:case E:return V32_RATE;
+        }
+    }
+    if(lane->data_count<128)return V32_B1;
+    if(lane->stream||lane->data_count<V32_DATA_SYMBOLS)return V32_DATA;
+    return V32_IDLE;
 }
