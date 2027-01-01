@@ -2,7 +2,7 @@
 
 A bare-metal ARM7TDMI dial-up modem sound synthesizer for the Game Boy
 Advance. The main ROM carries out receiver-driven V.8 startup followed
-by a V.90 Phase 2 INFO/probe receiver and initial Phase 3 sync receiver, followed by scripted later training and simultaneous data-mode sounds.
+by a V.90 Phase 2 INFO/probe receiver and initial Phase 3 sync/PP/TRN receiver, followed by scripted later training and simultaneous data-mode sounds.
 There are no prerecorded audio samples, no external line audio and no
 actual telephone or network connection. The stereo ROM also contains a
 live fixed-point V.21 receiver which demodulates its internal V.8 signals.
@@ -864,7 +864,40 @@ row indicate actual S and S-bar reception (Sd/Sd-bar on the answer side).
 
 Cold fixture bit/coordinate tables are now kept in ROM by the ARM
 Clang build rather than copied to IWRAM. This leaves extra room for
-later synchronization and adaptive DSP. Later S/S-bar repetitions,
-PP/TRN/Ja/DIL/CP and data-mode reception remain unimplemented or
-scripted in this ROM; the V.32bis live ROM still provides actual
+later synchronization and adaptive DSP. Later S/S-bar repetitions, Ja/DIL/CP and data-mode reception remain unimplemented or scripted in this ROM; as of v0.17.0 PP and initial upstream TRN are also genuinely received. the V.32bis live ROM still provides actual
 14.4-kbit/s data reception.
+
+## Actual primary-channel PP and TRN receive (v0.17.0)
+
+The V.90 full-call ROM now receives the fixed 3200-baud / 1828.57 Hz
+upstream primary-channel training instead of accepting it on timing alone.
+An independently generated 33-tap complex RRC receive filter at 8192 Hz
+has 25 fractional sample phases; each tap uses a packed complex MAC,
+with generated signed-16-bit accumulation bounds. The receiver's
+local NCO and known symbol timing are independent of the transmitter's
+oscillator and scrambler state.
+
+PP trains complex phase/gain using 48 known 12-PSK symbols. A hard
+decision verifies the next 200 received PP symbols, without looking at
+actual transmitted decisions. TRN then uses the learned complex gain,
+slices QPSK and descrambles GPa from the received bits (initial/settling
+symbols omitted). The full-call ROM requires all 200 scoped PP symbols
+and 4,000 scoped TRN one bits exact before progressing to Ja. The
+caller TRAINING row has four lamps: S, S-bar, PP and TRN reception.
+
+- 16 independent double-precision RRC transmitter phase/gain cases:
+  3,200 PP symbols and 64,000 TRN one bits decoded exactly.
+- 64 malformed/muted cases, including an inverted PP repetition,
+  corrupted TRN symbol, silence during PP and silence during TRN,
+  rejected at the expected gate.
+- Actual ARM7 keypad mutes separately prevent PP and TRN completion;
+  earlier S/S-bar, INFO and line-probe gates continue to pass. ARM RAM
+  reports 200/200 PP and 4,000/4,000 TRN bits, with independent
+  receive sequence CRCs `19332931` and `9e764be5`.
+- Original full-call waveform and source symbol CRCs unchanged. Peak
+  6846/8192 cycles (83.57%), zero audio deadline misses in mGBA.
+
+This is nominal clean-line reception, with locally known symbol
+timing and PP phase/gain estimation, not yet an adaptive equalizer,
+frequency/timing recovery, or successful native capture acquisition.
+The later Ja/DIL/CP/data and downstream training remain reference-driven.

@@ -82,6 +82,8 @@ void duplex_reset(duplex_call_t *s)
     s->info_mask=s->info_failed=0;
     s->probe_index=s->probe_mask=s->probe_failed=0;
     s->sync_index=s->sync_mask=s->sync_failed=0;
+    s->primary_mask=s->primary_failed=s->pp_good=s->pp_bad=s->trn_good=s->trn_bad=0;
+    s->pp_crc=s->trn_crc=0;
     s->v8_end=UINT32_MAX;
     s->end=t+MS(12000);
 #else
@@ -206,6 +208,30 @@ static void receive_sync(duplex_call_t *s,int8_t left,int8_t right)
     }
 }
 
+/* PP calibrates gain from received symbols; verify held-out PP symbols,
+ * then descramble directly sliced TRN without source state. */
+__attribute__((noinline))
+static void receive_primary(duplex_call_t *s,int8_t left)
+{
+    unsigned n=s->primary_mask?1:0,t=s->t-1;
+    const call_event_t *e=&s->caller.e[12+n];
+    if(t<e->start)return;
+    if(t==e->start){if(n)primary_rx_trn(&s->primary);else primary_rx_init(&s->primary);}
+    primary_rx_push(&s->primary,(s->mute&1)?0:left);
+    if(t+1==e->end){
+        if(!n){
+            s->pp_good=s->primary.pp_good;s->pp_bad=s->primary.pp_bad;s->pp_crc=s->primary.pp_crc;
+            if(s->primary.lock&&s->pp_good>=192&&!s->pp_bad)s->primary_mask|=1;
+            else s->primary_failed=1;
+        }else{
+            s->trn_good=s->primary.trn_good;s->trn_bad=s->primary.trn_bad;s->trn_crc=s->primary.trn_crc;
+            if(s->trn_good>=3950&&!s->trn_bad)s->primary_mask|=2;
+            else s->primary_failed=2;
+        }
+        if(s->primary_failed){s->end=s->t;s->stage=DONE;}
+    }
+}
+
 #endif
 static int8_t lane_sample(call_lane_t *lane,uint32_t t,unsigned *active)
 {
@@ -244,6 +270,7 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
             if(s->info_mask!=15)receive_info(s,*left,*right);
             if(!s->info_failed&&s->probe_index<4&&s->t>s->caller.e[7].start)receive_probe(s,*left,*right);
             if(s->info_mask==15&&s->probe_index==4&&s->sync_index<2&&s->t>(s->sync_index?s->answer.e[7].start:s->caller.e[10].start))receive_sync(s,*left,*right);
+            if(!s->sync_failed&&s->sync_index==1&&s->primary_mask!=3&&s->t>s->caller.e[12].start)receive_primary(s,*left);
         }
 #else
         if(s->stage<=CJ||s->stage==CI){

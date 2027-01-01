@@ -169,9 +169,11 @@ int main(int argc,char **argv) {
         oracle_ok &= core->busRead16(core,0x05000000+2*(129+k))==(k<2?(6|(31<<5)|(22<<10)):(31|(23<<5)|(8<<10)));
     }
     for(unsigned k=0;k<4;k++)oracle_ok &= core->busRead16(core,0x05000000+2*(133+k))==(k<2?(6|(31<<5)|(22<<10)):(31|(23<<5)|(8<<10)));
+    printf("ARM PP %u exact/%u wrong, TRN %u ones/%u wrong bits, CRCs %08x %08x\n",read32(core,51),read32(core,52),read32(core,53),read32(core,54),read32(core,55),read32(core,56));
+    oracle_ok &= core->busRead16(core,0x05000000+2*137)==(6|(31<<5)|(22<<10)) && core->busRead16(core,0x05000000+2*138)==(6|(31<<5)|(22<<10));
     printf("Receiver-driven V.8 result %u, origin %u answer %u, phase 2 starts %u\n",
            read32(core,32),host.caller_v8,host.answer_v8,host.caller.e[5].start);
-    oracle_ok &= host.v8_result==1 && read32(core,32)==1 && host.info_mask==15 && read32(core,35)==15 && read32(core,36)==0 && host.probe_mask==15 && read32(core,37)==15 && read32(core,38)==0 && host.sync_mask==15 && read32(core,47)==15 && read32(core,48)==0 &&
+    oracle_ok &= host.v8_result==1 && read32(core,32)==1 && host.info_mask==15 && read32(core,35)==15 && read32(core,36)==0 && host.probe_mask==15 && read32(core,37)==15 && read32(core,38)==0 && host.sync_mask==15 && read32(core,47)==15 && read32(core,48)==0 && host.primary_mask==3 && read32(core,49)==3 && read32(core,50)==0 && read32(core,51)==200 && read32(core,52)==0 && read32(core,53)==4000 && read32(core,54)==0 && read32(core,55)==host.pp_crc && read32(core,56)==host.trn_crc &&
                  host.rx_low.ci==4 && host.rx_low.cm==5 && host.rx_high.jm==4 && host.rx_low.cj==1 &&
                  host.rx_low.bit_count==600 && host.rx_low.bit_crc==0xfe6e252a &&
                  host.rx_high.bit_count==360 && host.rx_high.bit_crc==0x7a1f5955 &&
@@ -303,6 +305,24 @@ int main(int argc,char **argv) {
         }
         int good=read32(core,48)==k+1 && read32(core,47)==(1u<<k)-1 && read32(core,3)==DONE && read32(core,4)==0;
         printf("ARM sync %u muted: training blocked %s (mask %x fail %u)\n",k,good?"PASS":"FAIL",read32(core,47),read32(core,48));ok &= good;
+    }
+    for(unsigned k=0;k<2;k++){
+        const call_event_t *e=&host.caller.e[12+k];
+        core->reset(core);core->setKeys(core,0);
+        unsigned target=e->start+4;
+        for(unsigned i=0;i<1400&&read32(core,1)+200<target;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+        }
+        for(unsigned i=0;i<1000000&&read32(core,1)<target;i++)core->step(core);
+        core->setKeys(core,0x200);
+        for(unsigned i=0;i<200;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+            if(read32(core,50))break;
+        }
+        int good=read32(core,50)==k+1 && read32(core,49)==(1u<<k)-1 && read32(core,3)==DONE && read32(core,4)==0;
+        printf("ARM primary %u muted: next phase blocked %s (mask %x fail %u)\n",k,good?"PASS":"FAIL",read32(core,49),read32(core,50));ok &= good;
     }
     core->setKeys(core,0);
 #endif

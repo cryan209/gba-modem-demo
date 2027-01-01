@@ -41,6 +41,7 @@ typedef struct {
     uint32_t info_mask,info_failed;
     uint32_t probe_mask,probe_failed,probe_energy[4],probe_notches[4];
     uint32_t sync_mask,sync_failed;
+    uint32_t primary_mask,primary_failed,pp_good,pp_bad,trn_good,trn_bad,pp_crc,trn_crc;
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -193,6 +194,10 @@ static void panel_update(void)
     DEBUG.info_mask=tones.info_mask; DEBUG.info_failed=tones.info_failed;
     DEBUG.probe_mask=tones.probe_mask; DEBUG.probe_failed=tones.probe_failed;
     DEBUG.sync_mask=tones.sync_mask; DEBUG.sync_failed=tones.sync_failed;
+    DEBUG.primary_mask=tones.primary_mask; DEBUG.primary_failed=tones.primary_failed;
+    DEBUG.pp_good=tones.pp_good; DEBUG.pp_bad=tones.pp_bad; DEBUG.trn_good=tones.trn_good; DEBUG.trn_bad=tones.trn_bad;
+    DEBUG.pp_crc=tones.pp_crc;DEBUG.trn_crc=tones.trn_crc;
+    PAL[137]=(tones.primary_mask&1)?LIT_L:DIM;PAL[138]=(tones.primary_mask&2)?LIT_L:DIM;
     for(unsigned n=0;n<4;n++)PAL[133+n]=(tones.sync_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
     for(unsigned n=0;n<4;n++){
         if(tones.probe_mask&(1u<<n)){DEBUG.probe_energy[n]=tones.probes[n].signal;DEBUG.probe_notches[n]=tones.probes[n].notches;}
@@ -200,8 +205,8 @@ static void panel_update(void)
         PAL[129+n]=(tones.probe_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
     }
     for(unsigned n=0;n<4;n++)PAL[125+n]=(tones.info_mask&(1u<<n))?(n&1?LIT_R:LIT_L):DIM;
-    PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed)?RGB(31,3,3):RGB(31,23,8);
-    PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed)?RGB(31,3,3):PAL[0];
+    PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed)?RGB(31,3,3):RGB(31,23,8);
+    PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed)?RGB(31,3,3):PAL[0];
 #endif
     DEBUG.tx_left_stage=lane_stage(&tones.caller);DEBUG.tx_right_stage=lane_stage(&tones.answer);
     DEBUG.ui_updates++;DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;DEBUG.cpu_percent=shown_pct;
@@ -234,7 +239,8 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     rect(210,53,4,6,126);rect(218,53,4,6,128);
     rect(106,53,4,6,129);rect(114,53,4,6,130);
     rect(226,53,4,6,131);rect(234,53,4,6,132);
-    rect(106,61,4,6,133);rect(114,61,4,6,134);
+    rect(90,61,4,6,133);rect(98,61,4,6,134);
+    rect(106,61,4,6,137);rect(114,61,4,6,138);
     rect(226,61,4,6,135);rect(234,61,4,6,136);
     text(8,145,"A RESTART B STOP L/R MUTE",2,1);
     text(184,145,"TIMEOUT",124,1);
