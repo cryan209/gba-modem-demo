@@ -1,0 +1,77 @@
+{
+  "source": "https://github.com/cryan209/v90modem",
+  "source_commit": "5e387239949b2e81ca0c1afe3248f6355e427a80",
+  "peer_sha256": "ab09a999690a2e94107ddfb5bd7dd5dca2f31e69cbcb360f0f14339af677b7fa",
+  "sample_rate": 8000,
+  "law": "G.711 mu-law",
+  "calls": [
+    {
+      "mode": "v32bis",
+      "connect_s": 8.44,
+      "upstream": 14400,
+      "downstream": 14400,
+      "payload_each_direction": 2048,
+      "payload_sha256": [
+        "c2bd2b1486c61a036e4a3113d5790ca693c9fe30b90366a1b2d68de2cd1ef7f1",
+        "5af4234bd6a7ad3bcd1aaa2c021a598be5adc0db3d83327b926b8fcf3d77c94e"
+      ],
+      "ath_s": 11.7,
+      "release_s": 12.52,
+      "orderly_lapm_release": true,
+      "samples": 100160,
+      "caller_sha256": "f1b9d58def706c724a281a5a140d694315278b22e342c41ba5723cf2d1905efb",
+      "answerer_sha256": "279c61c299c3016392b2ba6031e1eefe1d6f36366ed7a521f30d01820feadcb4"
+    },
+    {
+      "mode": "v34",
+      "connect_s": 11.4,
+      "upstream": 33600,
+      "downstream": 33600,
+      "payload_each_direction": 2048,
+      "payload_sha256": [
+        "c2bd2b1486c61a036e4a3113d5790ca693c9fe30b90366a1b2d68de2cd1ef7f1",
+        "5af4234bd6a7ad3bcd1aaa2c021a598be5adc0db3d83327b926b8fcf3d77c94e"
+      ],
+      "ath_s": 13.98,
+      "release_s": 14.82,
+      "orderly_lapm_release": true,
+      "samples": 118560,
+      "caller_sha256": "aa569890e411d2cf0b23b77e23b8a4f175711c9b3f21e7c59957ea6a48470d8c",
+      "answerer_sha256": "fb4288c698963b7e77730f706004102cde0ca980f6e0f3762c30f8daf7b8eada"
+    },
+    {
+      "mode": "v90",
+      "connect_s": 13.36,
+      "upstream": 31200,
+      "downstream": 56000,
+      "payload_each_direction": 2048,
+      "payload_sha256": [
+        "c2bd2b1486c61a036e4a3113d5790ca693c9fe30b90366a1b2d68de2cd1ef7f1",
+        "5af4234bd6a7ad3bcd1aaa2c021a598be5adc0db3d83327b926b8fcf3d77c94e"
+      ],
+      "ath_s": 15.98,
+      "release_s": 16.8,
+      "orderly_lapm_release": true,
+      "samples": 134400,
+      "caller_sha256": "d1141e0985827cf0b62326fc9664c5a6fc32eccea438be9171403ac2dff4d434",
+      "answerer_sha256": "4e083520d98b4bc86d5d8407eeb11c42fd6699f7378e6b866c54f0ce02a67b17"
+    },
+    {
+      "mode": "v92",
+      "connect_s": 11.86,
+      "upstream": 48000,
+      "downstream": 56000,
+      "payload_each_direction": 2048,
+      "payload_sha256": [
+        "c2bd2b1486c61a036e4a3113d5790ca693c9fe30b90366a1b2d68de2cd1ef7f1",
+        "5af4234bd6a7ad3bcd1aaa2c021a598be5adc0db3d83327b926b8fcf3d77c94e"
+      ],
+      "ath_s": 14.28,
+      "release_s": 15.1,
+      "orderly_lapm_release": true,
+      "samples": 120800,
+      "caller_sha256": "731b50b83ffc31f80e11bf56c03f165a5a8e33f0bce8ff120c2615b149d56c38",
+      "answerer_sha256": "1b08a84c19682bd2bf767228d3db5048dcc263bafacb9fce233870bd08e7072c"
+    }
+  ]
+}

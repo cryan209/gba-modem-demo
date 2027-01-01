@@ -71,3 +71,33 @@ profiles:
 	$(MAKE) test PROFILE=2 BUILD=build/profile2
 	$(MAKE) test PROFILE=3 BUILD=build/profile3
 	$(MAKE) test PROFILE=0 BIS=1 BUILD=build/v8bis
+
+# Four native-engine reference calls in one selectable stereo cartridge.
+COMPARE_BUILD = build/compare
+.PHONY: comparison test-comparison
+comparison: $(COMPARE_BUILD)/baud-modem-comparison.gba
+$(COMPARE_BUILD):
+	mkdir -p $@
+reference_calls.S: gen_reference.py reference/manifest.json $(wildcard reference/*.ulaw)
+	python3 gen_reference.py
+reference_calls.h: reference_calls.S
+	@test -f $@ || python3 gen_reference.py
+$(COMPARE_BUILD)/boot.o: boot.s | $(COMPARE_BUILD)
+	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
+$(COMPARE_BUILD)/reference_calls.o: reference_calls.S $(wildcard reference/*.ulaw) | $(COMPARE_BUILD)
+	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
+$(COMPARE_BUILD)/compare_audio.o: compare_audio.c compare_audio.h reference_calls.h sine256.h | $(COMPARE_BUILD)
+	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
+$(COMPARE_BUILD)/compare_main.o: compare_main.c compare_audio.h font5x7.h | $(COMPARE_BUILD)
+	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
+$(COMPARE_BUILD)/compare.elf: $(COMPARE_BUILD)/boot.o $(COMPARE_BUILD)/reference_calls.o $(COMPARE_BUILD)/compare_audio.o $(COMPARE_BUILD)/compare_main.o gba.ld
+	$(LD_ARM) -T gba.ld -Map $(COMPARE_BUILD)/compare.map $(filter %.o,$^) -o $@
+$(COMPARE_BUILD)/baud-modem-comparison.gba: $(COMPARE_BUILD)/compare.elf fix_header.py
+	$(OBJCOPY_ARM) -O binary $< $@
+	python3 fix_header.py $@
+$(COMPARE_BUILD)/test_compare: test_compare.c compare_audio.h $(wildcard reference/*.ulaw) | $(COMPARE_BUILD)
+	$(CC) -O2 -I$(MGBA_PREFIX)/include test_compare.c -L$(MGBA_PREFIX)/lib -lmgba -Wl,-rpath,$(MGBA_PREFIX)/lib -o $@
+test-comparison: comparison $(COMPARE_BUILD)/test_compare
+	python3 gen_reference.py
+	$(COMPARE_BUILD)/test_compare $(COMPARE_BUILD)/baud-modem-comparison.gba
+	python3 verify_reference.py
