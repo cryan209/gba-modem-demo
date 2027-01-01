@@ -165,7 +165,7 @@ int main(int argc,char **argv) {
 #ifdef GBA_NEGOTIATE
     printf("Receiver-driven V.8 result %u, origin %u answer %u, phase 2 starts %u\n",
            read32(core,32),host.caller_v8,host.answer_v8,host.caller.e[5].start);
-    oracle_ok &= host.v8_result==1 && read32(core,32)==1 &&
+    oracle_ok &= host.v8_result==1 && read32(core,32)==1 && host.info_mask==15 && read32(core,35)==15 && read32(core,36)==0 &&
                  host.rx_low.ci==4 && host.rx_low.cm==5 && host.rx_high.jm==4 && host.rx_low.cj==1 &&
                  host.rx_low.bit_count==600 && host.rx_low.bit_crc==0xfe6e252a &&
                  host.rx_high.bit_count==360 && host.rx_high.bit_crc==0x7a1f5955 &&
@@ -223,7 +223,7 @@ int main(int argc,char **argv) {
 #ifdef GBA_NEGOTIATE
     ok &= read32(core,20)==host.rx_low.bit_count && read32(core,21)==host.rx_low.bit_crc &&
           read32(core,22)==host.rx_high.bit_count && read32(core,23)==host.rx_high.bit_crc &&
-          read32(core,32)==1;
+          read32(core,32)==1 && read32(core,35)==15 && read32(core,36)==0;
 #else
     ok &= read32(core,20)==420 && read32(core,21)==0xbf6a621a &&
           read32(core,22)==270 && read32(core,23)==0xd6ac149c &&
@@ -246,6 +246,22 @@ int main(int argc,char **argv) {
                     read32(core,29)==0 && read32(core,30)==0;
         printf("ARM closed-loop %s RX muted: V.8 timeout, no phase 2: %s\n",held==0x100?"high":"low",fail_ok?"PASS":"FAIL");
         ok &= fail_ok;
+    }
+    /* Mute within each INFO frame after successful V.8. Keep muted until
+     * the ROM reaches its receive deadline; no scripted phase 3 allowed. */
+    for(unsigned k=0;k<4;k++){
+        const call_event_t *e[]={&host.caller.e[5],&host.answer.e[2],&host.caller.e[9],&host.answer.e[6]};
+        core->reset(core);core->setKeys(core,0);
+        for(unsigned i=0;i<1400;i++){
+            if(read32(core,0)==0x42415544 && read32(core,1)>=e[k]->start-MS(20))
+                core->setKeys(core,k&1?0x100:0x200);
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+            if(read32(core,36))break;
+        }
+        int good=read32(core,32)==1 && read32(core,36)==k+1 && !(read32(core,35)&(1u<<k)) &&
+            read32(core,3)==DONE && read32(core,7)==0 && read32(core,9)==0 && read32(core,4)==0;
+        printf("ARM INFO %u muted: phase 3 blocked %s\n",k,good?"PASS":"FAIL");ok &= good;
     }
     core->setKeys(core,0);
 #endif

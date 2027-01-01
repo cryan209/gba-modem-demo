@@ -2,6 +2,9 @@
  * probe tones, informed by the corresponding SpanDSP modules.
  * A scripted local peer changes stages; no receiver or negotiated call. */
 #include "modem_tones.h"
+#ifdef GBA_NEGOTIATE
+#define SINE256_LINKAGE
+#endif
 #include "sine256.h"
 #include "protocol_fixture.h"
 #include "rrc_tables.h"

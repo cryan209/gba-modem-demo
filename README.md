@@ -2,7 +2,7 @@
 
 A bare-metal ARM7TDMI dial-up modem sound synthesizer for the Game Boy
 Advance. The main ROM carries out receiver-driven V.8 startup followed
-by a scripted V.90 Phase 2–4 sequence and simultaneous data-mode sounds.
+by a V.90 Phase 2 INFO receiver and scripted probing/Phase 3–4 sequence and simultaneous data-mode sounds.
 There are no prerecorded audio samples, no external line audio and no
 actual telephone or network connection. The stereo ROM also contains a
 live fixed-point V.21 receiver which demodulates its internal V.8 signals.
@@ -21,7 +21,7 @@ mono speaker mixes the two signals.
 ![Training phase on the GBA](docs/gba-training.png)
 ![Data mode on the GBA](docs/gba-data.png)
 
-Screenshots are actual mGBA frames from the receiver-driven V.8 demo.
+Screenshots are actual mGBA frames from the receiver-driven V.8 demo; the current main ROM also receives Phase 2 INFO.
 Physical hardware has not yet been tested.
 
 ## Tone sequence
@@ -31,8 +31,7 @@ presents both sides of a simulated V.90 startup, from dial tone to
 downstream data-mode flags. Most stages are presented successively in mono, with the answer tone
 remaining audible during the initial CM and Ri continuing while CPt is
 transmitted. The original stereo monitor used a fixed schedule; the main v0.4.0 ROM
-now uses actual V.8 receiver results to advance startup. V.90 Phases
-2–4 remain scripted. A gentle three-tap FIR on the digital speaker
+uses actual V.8 receiver results to advance startup. From v0.13.0, all four V.90 Phase 2 INFO messages must also decode successfully before training. Probes and Phases 3–4 remain scripted. A gentle three-tap FIR on the digital speaker
 monitor and full-range DIL scaling reduce the harshness and avoid clipping;
 the DS0 codeword stream is unmodified.
 
@@ -40,6 +39,7 @@ the DS0 codeword stream is unmodified.
 - INFO0a/INFO0d, Tone A/B, analogue and G.711 digital L1/L2, INFO1d/INFO1a.
   All four INFO messages use live 600-baud differential BPSK/RRC on their
   respective 2400/1200 Hz carrier (V.34 10.1.2; V.90 Tables 7/10).
+  The main ROM decodes all four from PCM and requires a valid CRC and fill sequence.
 - Upstream 3200-baud S/S-bar, PP, TRN and Ja (V.90 8.3/9.3.2;
   V.34 10.1.3): GPA scrambling, four-point differential/direct
   constellation mapping and 21-tap, 64-phase fixed-point RRC synthesis.
@@ -729,3 +729,34 @@ and six fresh preambles. The full HOLD regression still decodes
 four-sample block is 97.02% of the ARM7 cycle budget (96.90% in DATA
 lab). AUTO's original waveform, the other 11 loops, and all four
 comparison playback modes remain verified.
+
+
+## Receiver-driven Phase 2 INFO (v0.13.0)
+
+The main V.90 full-call ROM demodulates INFO0a, INFO0d, INFO1a and INFO1d
+from the opposite endpoint's live PCM. A compact fixed-point quadrature
+integrator, differential decisions, 0x372 sync, reflected CRC-16 and
+four fill bits accept actual frames, without reference bits from TX.
+The two INFO indicators on each side become lit only after validation.
+Withholding any one frame aborts before Phase 3; the existing probes and
+later training/data remain **scripted, not a complete V.90 modem**.
+
+The internal receive windows use the nominal local schedule; this is
+not blind timing recovery, INFO retry/retraining or physical line
+qualification. The same receiver algorithm supports 1200/2400 Hz at
+8000/8192 Hz for V.34, V.90 and V.92 INFO formats. The separate V.34 and
+V.92 comparison modes are still playback rather than live controllers.
+
+Regression:
+- 52 fixture timing passes with all decoded payload/CRC bits checked.
+- 80 independently generated random BPSK bodies and 240 failed CRC,
+  malformed fill or muted controls.
+- Seven frames from original native-engine G.711 captures: V.34 caller
+  INFO1c; V.90 and V.92 caller INFO1a, answerer INFO0d and INFO1d.
+  81/98 timing hypotheses recover the same byte-exact body and CRC.
+  Native INFO0a and V.34 answerer have not yet been recovered.
+- Original 144,544-sample full call and native symbol checksums preserved.
+  Actual mGBA keypad negative controls block each of the four INFOs,
+  in addition to the five host and two ARM V.8 mute controls.
+  Peak ARM7 block 7009/8192 cycles (85.56%), zero audio deadline misses.
+  Physical GBA not tested. Run `make test DUPLEX=1 NEGOTIATE=1`.

@@ -12,6 +12,10 @@ static uint32_t add(call_lane_t *lane,unsigned stage,uint32_t at,uint32_t durati
 #define D(stage,time) add(d,stage,time,stage_samples[stage])
 /* Preserve the validated phase 2–4 synthesis after a negotiated V.8.
  * Only the start time of this later, still-scripted schedule changes. */
+__attribute__((noinline))
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext")))
+#endif
 static void schedule_phase2(duplex_call_t *s,uint32_t t)
 {
     call_lane_t *a=&s->caller,*d=&s->answer;
@@ -58,6 +62,10 @@ static void schedule_phase2(duplex_call_t *s,uint32_t t)
     s->end=(a_end>d_end?a_end:d_end)+MS(500);
 }
 
+
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 void duplex_reset(duplex_call_t *s)
 {
     call_lane_t *a=&s->caller,*d=&s->answer;
@@ -71,6 +79,7 @@ void duplex_reset(duplex_call_t *s)
 #ifdef GBA_NEGOTIATE
     answer_tone_init(&s->tone);
     s->caller_v8=s->answer_v8=s->v8_result=s->mute=0;
+    s->info_mask=s->info_failed=0;
     s->v8_end=UINT32_MAX;
     s->end=t+MS(12000);
 #else
@@ -129,6 +138,26 @@ static void negotiate(duplex_call_t *s,int8_t left,int8_t right)
         schedule_phase2(s,end);
     }
 }
+/* Schedule defines expected receive windows, not their acceptance. */
+static void receive_info(duplex_call_t *s,int8_t left,int8_t right)
+{
+    uint32_t t=s->t-1;
+    for(unsigned lane=0;lane<2;lane++){
+        unsigned n=lane+((s->info_mask&(1u<<lane))?2:0);
+        if(s->info_mask&(1u<<n))continue;
+        const call_event_t *e=lane?&s->answer.e[n==1?2:6]:&s->caller.e[n==0?5:9];
+        if(t<e->start)continue;
+        info_rx_t *r=&s->info[lane];
+        if(t==e->start)info_rx_init(r,RATE,lane?1200:2400,n==0?49:n==1?62:n==2?70:109,4200);
+        info_rx_push(r,(s->mute&(1u<<lane))?0:(lane?right:left));
+        if(r->valid)s->info_mask|=1u<<n;
+        if(t+1==e->end && !r->valid){
+            s->info_failed=n+1;s->end=s->t;
+            s->stage=DONE;return;
+        }
+    }
+}
+
 #endif
 static int8_t lane_sample(call_lane_t *lane,uint32_t t,unsigned *active)
 {
@@ -163,6 +192,7 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
     if(s->t>s->caller.e[1].end){
 #ifdef GBA_NEGOTIATE
         if(s->t<=s->v8_end)negotiate(s,*left,*right);
+        else if(s->v8_result==1 && s->info_mask!=15)receive_info(s,*left,*right);
 #else
         if(s->stage<=CJ||s->stage==CI){
             v21_rx_push(&s->rx_low,*left);v21_rx_push(&s->rx_high,*right);

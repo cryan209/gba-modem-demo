@@ -35,6 +35,7 @@ typedef struct {
     uint32_t cycles_total, blocks, cycles_max, ui_updates, left_level, right_level, cpu_percent;
     uint32_t rx_low_bits,rx_low_crc,rx_high_bits,rx_high_crc,rx_low_bytes,rx_low_byte_crc,rx_high_bytes,rx_high_byte_crc;
     uint32_t rx_ci,rx_cm,rx_jm,rx_cj,v8_result,tx_left_stage,tx_right_stage;
+    uint32_t info_mask,info_failed;
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -184,8 +185,10 @@ static void panel_update(void)
     DEBUG.rx_jm=tones.rx_high.jm; DEBUG.rx_cj=tones.rx_low.cj;
 #ifdef GBA_NEGOTIATE
     DEBUG.v8_result=tones.v8_result;
-    PAL[3]=tones.v8_result==2?RGB(31,3,3):RGB(31,23,8);
-    PAL[124]=tones.v8_result==2?RGB(31,3,3):PAL[0];
+    DEBUG.info_mask=tones.info_mask; DEBUG.info_failed=tones.info_failed;
+    for(unsigned n=0;n<4;n++)PAL[125+n]=(tones.info_mask&(1u<<n))?(n&1?LIT_R:LIT_L):DIM;
+    PAL[3]=(tones.v8_result==2||tones.info_failed)?RGB(31,3,3):RGB(31,23,8);
+    PAL[124]=(tones.v8_result==2||tones.info_failed)?RGB(31,3,3):PAL[0];
 #endif
     DEBUG.tx_left_stage=lane_stage(&tones.caller);DEBUG.tx_right_stage=lane_stage(&tones.answer);
     DEBUG.ui_updates++;DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;DEBUG.cpu_percent=shown_pct;
@@ -214,6 +217,8 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     text(8,132,"AUDIO DEADLINES",2,1);text(110,132,"OK",4,1);text(134,132,"MISS",6,1);
     rect(199,132,7,7,4);
     #ifdef GBA_NEGOTIATE
+    rect(108,53,4,6,125);rect(116,53,4,6,127);
+    rect(228,53,4,6,126);rect(235,53,4,6,128);
     text(8,145,"A RESTART B STOP L/R MUTE",2,1);
     text(184,145,"TIMEOUT",124,1);
 #else
@@ -230,7 +235,7 @@ __attribute__((section(".romtext"),noinline)) static void draw(void)
 #ifdef GBA_DUPLEX
     text(8,4,"BAUD MODEM",1,2);
     #ifdef GBA_NEGOTIATE
-    text(8,22,"V.8 LIVE / V.90 SCRIPT",3,1);
+    text(8,22,"V.8 + INFO LIVE",3,1);
 #else
     text(8,22,"V.90 STEREO / SCRIPTED",3,1);
 #endif

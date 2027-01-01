@@ -1,5 +1,8 @@
 /* Single-cycle Q14 sine lookup, not recorded audio. */
-static const int16_t sine256[256] = {
+#ifndef SINE256_LINKAGE
+#define SINE256_LINKAGE static
+#endif
+SINE256_LINKAGE const int16_t sine256[256] = {
     0, 402, 804, 1205, 1606, 2005, 2404, 2801,
     3196, 3590, 3981, 4370, 4756, 5139, 5519, 5896,
     6270, 6639, 7005, 7366, 7723, 8075, 8423, 8765,

@@ -13,6 +13,13 @@ static void run(demo_t *s,unsigned fault)
         if(fault==4 && s->caller_v8>=1)s->mute=2; /* no JM */
         if(fault==5 && s->caller_v8>=2)s->mute=1; /* no CJ */
         if(fault==6)s->mute=s->t<s->caller.e[2].start+MS(100);
+        if(fault>=7){
+            unsigned n=fault-7;
+            if(s->v8_result==1){
+                const call_event_t *e[]={&s->caller.e[5],&s->answer.e[2],&s->caller.e[9],&s->answer.e[6]};
+                s->mute=(s->t>=e[n]->start&&s->t<e[n]->end)?(1u<<(n&1)):0;
+            }
+        }
         int8_t x,y;demo_next(s,&x,&y);
     }
 }
@@ -20,7 +27,7 @@ int main(void)
 {
     demo_t normal,s;run(&normal,0);
     if(normal.v8_result!=1 || normal.rx_low.ci!=4 || normal.rx_low.cm<2 ||
-       normal.rx_high.jm<2 || normal.rx_low.cj!=1 || !normal.source_symbols)return 1;
+       normal.info_mask!=15 || normal.rx_high.jm<2 || normal.rx_low.cj!=1 || !normal.source_symbols)return 1;
     for(unsigned i=1;i<=5;i++){
         run(&s,i);
         unsigned expect_answer=(i<=1)?0:(i<=3)?1:2;
@@ -38,5 +45,11 @@ int main(void)
        s.up_crc!=normal.up_crc||s.source_symbols!=normal.source_symbols)return 3;
     printf("Delayed first CI: ANSam moved %u samples, phase 2 moved %u samples; downstream symbols unchanged PASS\n",
            s.answer.e[0].start-normal.answer.e[0].start,s.caller.e[5].start-normal.caller.e[5].start);
+    for(unsigned k=0;k<4;k++){
+        run(&s,7+k);
+        if(s.v8_result!=1||s.info_failed!=k+1||(s.info_mask&(1u<<k))||s.source_symbols||s.up_symbols)return 4;
+        printf("Missing INFO %u: actual receiver blocks phase 3 PASS\n",k);
+    }
+    printf("All four INFO CRCs accepted in a complete call\n");
     return 0;
 }
