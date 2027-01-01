@@ -1,11 +1,13 @@
 #include "compare_audio.h"
 #include "reference_calls.h"
+#define SINE256_LINKAGE
 #include "sine256.h"
 
 const ref_call_t *compare_reference(unsigned mode){return &reference_calls[mode];}
 void compare_start(compare_t *s,unsigned mode){
     s->mode=mode;s->stage=REF_DIAL;s->t=s->index=s->fraction=s->source_count=0;
     s->crc=s->source_crc=2166136261u;
+    info_monitor_init(&s->info,mode);
 }
 static int8_t expand(uint8_t u){
     unsigned c=(unsigned)(~u)&255;
@@ -39,7 +41,9 @@ void compare_next(compare_t *s,int8_t *a,int8_t *b){
         /* Exact 8000:8192 clock ratio = 125:128. No skipped source samples. */
         s->fraction+=125;
         if(s->fraction>=128){
-            s->fraction-=128;s->index++;
+            s->fraction-=128;
+            info_monitor_push(&s->info,*a,*b,s->index);
+            s->index++;
             s->source_crc=(s->source_crc^x)*16777619u;
             s->source_crc=(s->source_crc^y)*16777619u;s->source_count++;
         }

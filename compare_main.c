@@ -20,6 +20,81 @@
 #define DBG ((volatile uint32_t *)0x02000000)
 static compare_t call;
 static unsigned mode;
+#ifndef GBA_V32_LIVE
+static unsigned info_view,info_row,info_dirty,info_front,info_shown;
+#define INFO_TILEMAP ((volatile uint16_t *)(0x0600f000u+((info_front^1u)<<11)))
+#define INFO_TILEFONT ((volatile uint32_t *)0x0600c000)
+#define INFO_TEXT_BANK 15
+#define INFO_RX_BANK 14
+#define INFO_DIM_BANK 12
+__attribute__((section(".romtext"),noinline)) static void info_tiles_init(void){
+    for(unsigned i=0;i<59;i++)for(unsigned y=0;y<8;y++){
+        uint32_t bits=0;
+        for(unsigned x=0;x<5;x++)if(y<7&&(font5x7[i][x]&(1u<<y)))bits|=1u<<(4*x);
+        INFO_TILEFONT[i*8+y]=bits;
+    }
+    for(unsigned i=0;i<2*32*32;i++)((volatile uint16_t *)0x0600f000)[i]=0;
+    PAL[16*INFO_TEXT_BANK+1]=INK;PAL[16*INFO_RX_BANK+1]=AMBER;PAL[16*INFO_DIM_BANK+1]=RGB(9,22,31);
+    R16(0x04000008)=(3u<<2)|(30u<<8);R16(0x04000010)=R16(0x04000012)=0;
+}
+__attribute__((noinline)) static void info_tile_line(unsigned row,const char *str,unsigned bank){
+    unsigned j=0;
+    for(;j<30&&str[j];j++){
+        unsigned c=(uint8_t)str[j];INFO_TILEMAP[row*32+j]=(bank<<12)|(c>=32&&c<=90?c-32:0);
+    }
+    for(;j<30;j++)INFO_TILEMAP[row*32+j]=0;
+}
+static void info_view_toggle(void){
+    info_view^=1;DBG[12]=info_view;info_dirty=1;info_row=0;
+    if(!info_view)R16(0x04000000)=0x0404;
+}
+static char *info_copy(char *p,const char *s){while(*s)*p++=*s++;return p;}
+__attribute__((noinline)) static void info_ui_step(void){
+    if(!info_view)return;
+    if(!info_dirty&&info_shown!=call.info.mask){info_dirty=1;info_row=0;}
+    if(!info_dirty)return;
+    unsigned row=info_row++;
+    if(row==0){info_shown=call.info.mask;info_tile_line(row,"CAPTURE RX - PHASE 2 INFO",INFO_TEXT_BANK);}
+    else if(row==1)info_tile_line(row,"C CALLER  A ANSWER SOURCE",INFO_DIM_BANK);
+    else if(row>=3&&row<15&&mode){
+        unsigned n=(row-3)/3,line=(row-3)%3,valid=(info_shown>>n)&1;
+        const info_event_t *e=&call.info.event[n];
+        static const char *const v34_labels[]={"C INFO0","A INFO0","C INFO1C","A INFO1A"};
+        static const char *const v90_labels[]={"C INFO0A","A INFO0D","C INFO1A","A INFO1D"};
+        char out[31],*p=out;
+        if(line==0){
+            p=info_copy(p,(mode==1?v34_labels:v90_labels)[n]);
+            p=info_copy(p,valid?" CRC OK ":" NO FRAME");
+            if(valid){unsigned t=e->stamp/800;*p++='0'+t/10;*p++='.';*p++='0'+t%10;*p++='S';}
+        }else if(line==1&&valid){
+            static const char hex[]="0123456789ABCDEF";
+            for(unsigned j=0;j<(e->length-16+7)/8;j++){
+                *p++=hex[e->body[j]>>4];*p++=hex[e->body[j]&15];
+            }
+        }
+        *p=0;info_tile_line(row,out,valid?INFO_RX_BANK:INFO_DIM_BANK);
+    }else if(row==3&&!mode)info_tile_line(row,"V.32BIS - USE LIVE ROM",INFO_TEXT_BANK);
+    else if(row==16)info_tile_line(row,"DECODED BODY + CRC HEX",INFO_DIM_BANK);
+    else if(row==17)info_tile_line(row,"PLAYBACK, NOT LIVE CALL",INFO_TEXT_BANK);
+    else if(row==18)info_tile_line(row,"L/R MUTE RX ONLY   A PLAY",INFO_TEXT_BANK);
+    else if(row==19)info_tile_line(row,"SELECT BACK   UP/DOWN MODE",INFO_TEXT_BANK);
+    else info_tile_line(row,"",INFO_TEXT_BANK);
+    if(info_row>=20){info_front^=1;R16(0x04000008)=(3u<<2)|((30u+info_front)<<8);R16(0x04000000)=0x0100;info_dirty=0;info_row=0;}
+}
+__attribute__((noinline)) static void info_publish(void){
+    for(unsigned n=0;n<INFO_GROUPS;n++){
+        const info_event_t *e=&call.info.event[n];
+        unsigned base=16+n*5;
+        unsigned valid=(call.info.mask>>n)&1;
+        DBG[base]=valid?e->stamp:0;DBG[base+1]=valid?e->length:0;
+        for(unsigned j=0;j<3;j++){
+            const uint8_t *p=e->body+j*4;
+            DBG[base+2+j]=valid?((uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24)):0;
+        }
+    }
+    DBG[11]=call.info.mask;
+}
+#endif
 #ifdef GBA_V32_LIVE
 static unsigned pattern,view,menu_choice,scroll,ui_row,ui_dirty,ui_total,ui_first,ui_visible,tile_front;
 static unsigned number_step,meter_snap_l,meter_snap_r,published_state,snapshot_pending,phase_pending;
@@ -206,7 +281,7 @@ __attribute__((section(".romtext"),noinline)) static void draw(void){
     static const char *const phases[]={"READY","DIAL","TRAIN","DATA","DISC","END"};
     for(unsigned i=0;i<6;i++){PAL[64+i]=DIM;text(8+39*i,115,phases[i],64+i,1);}
     text(8,128,"UP / DOWN SELECT   A PLAY",2,1);
-    text(8,140,"B STOP   NO LIVE LINE",2,1);
+    text(8,140,"B STOP  SELECT INFO LOG",2,1);
 #endif
 }
 #ifdef GBA_V32_LIVE
@@ -299,6 +374,8 @@ void gba_main(void){
     call.stage=REF_READY;draw();
 #ifdef GBA_V32_LIVE
     init_tiles();menu_choice=mode;show_view(VIEW_PANEL);
+#else
+    info_tiles_init();
 #endif
     panel(0,0);
 #ifdef GBA_V32_LIVE
@@ -316,7 +393,8 @@ void gba_main(void){
         uint16_t began=R16(0x04000108);
         unsigned keys=(~R16(0x04000130))&0xff,press=keys&~prev;prev=keys;
 #ifndef GBA_V32_LIVE
-        if(press&0xc0){mode=(mode+((press&0x40)?3:1))&3;call.stage=REF_READY;panel(0,0);}
+        if(press&0xc0){mode=(mode+((press&0x40)?3:1))&3;call.stage=REF_READY;call.info.mask=0;info_dirty=1;info_row=0;panel(0,0);}
+        if(press&4)info_view_toggle();
 #else
         if(press&8){if(view==VIEW_MENU)show_view(VIEW_PANEL);else{menu_choice=mode;show_view(VIEW_MENU);}}
         if(press&4){if(view==VIEW_LOG)show_view(VIEW_PANEL);else{scroll=0;show_view(VIEW_LOG);}}
@@ -336,6 +414,8 @@ void gba_main(void){
         if(press&1){compare_start(&call,mode);DBG[6]=DBG[7]=DBG[8]=DBG[9]=0;lp=rp=blocks=0;
 #ifdef GBA_V32_LIVE
             v32_live_set_pattern(&call,pattern);scroll=0;ui_dirty=1;ui_row=0;published_state=~0u;
+#else
+            info_dirty=1;info_row=0;
 #endif
         }
         if(press&2){call.stage=REF_READY;panel(0,0);
@@ -347,6 +427,9 @@ void gba_main(void){
 #ifdef GBA_V32_LIVE
         unsigned held=(~R16(0x04000130))&0x300;
         call.mute=((held>>9)&1)|((held>>7)&2);
+#else
+        unsigned held=(~R16(0x04000130))&0x300;
+        call.info.mute=((held>>9)&1)|((held>>7)&2);
 #endif
         unsigned live=call.stage>=REF_DIAL&&call.stage<REF_END;
         uint32_t aw=0,bw=0;
@@ -412,6 +495,9 @@ void gba_main(void){
         else if(snapshot_pending&&(uint16_t)(R16(0x04000108)-began)<6100){snapshot();snapshot_pending=0;work_flags=4;}
         else if(view==VIEW_PANEL&&number_step&&(uint16_t)(R16(0x04000108)-began)<6100){number_update();work_flags=3;}
         else if((uint16_t)(R16(0x04000108)-began)<ui_budget){ui_step();work_flags=2;}
+#else
+        else if(DBG[11]!=call.info.mask&&(uint16_t)(R16(0x04000108)-began)<4700){info_publish();work_flags=4;}
+        else if((uint16_t)(R16(0x04000108)-began)<5650){info_ui_step();work_flags=2;}
 #endif
         unsigned elapsed=(uint16_t)(R16(0x04000108)-began);
         if(live){DBG[6]+=elapsed;DBG[7]++;if(elapsed>DBG[8])DBG[8]=elapsed;}

@@ -93,19 +93,26 @@ $(COMPARE_BUILD)/boot.o: boot.s | $(COMPARE_BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(COMPARE_BUILD)/reference_calls.o: reference_calls.S $(wildcard reference/*.ulaw) | $(COMPARE_BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
-$(COMPARE_BUILD)/compare_audio.o: compare_audio.c compare_audio.h reference_calls.h sine256.h | $(COMPARE_BUILD)
+$(COMPARE_BUILD)/compare_audio.o: compare_audio.c compare_audio.h reference_calls.h sine256.h info_monitor.h info_rx.h | $(COMPARE_BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
-$(COMPARE_BUILD)/compare_main.o: compare_main.c compare_audio.h font5x7.h | $(COMPARE_BUILD)
+$(COMPARE_BUILD)/compare_main.o: compare_main.c compare_audio.h font5x7.h info_monitor.h info_rx.h | $(COMPARE_BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
-$(COMPARE_BUILD)/compare.elf: $(COMPARE_BUILD)/boot.o $(COMPARE_BUILD)/reference_calls.o $(COMPARE_BUILD)/compare_audio.o $(COMPARE_BUILD)/compare_main.o gba.ld
+$(COMPARE_BUILD)/info_rx.o: info_rx.c info_rx.h | $(COMPARE_BUILD)
+	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
+$(COMPARE_BUILD)/info_monitor.o: info_monitor.c info_monitor.h info_rx.h | $(COMPARE_BUILD)
+	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
+$(COMPARE_BUILD)/compare.elf: $(COMPARE_BUILD)/boot.o $(COMPARE_BUILD)/reference_calls.o $(COMPARE_BUILD)/compare_audio.o $(COMPARE_BUILD)/compare_main.o $(COMPARE_BUILD)/info_rx.o $(COMPARE_BUILD)/info_monitor.o gba.ld
 	$(LD_ARM) -T gba.ld -Map $(COMPARE_BUILD)/compare.map $(filter %.o,$^) -o $@
 $(COMPARE_BUILD)/baud-modem-comparison.gba: $(COMPARE_BUILD)/compare.elf fix_header.py
 	$(OBJCOPY_ARM) -O binary $< $@
 	python3 fix_header.py $@
 $(COMPARE_BUILD)/test_compare: test_compare.c compare_audio.h $(wildcard reference/*.ulaw) | $(COMPARE_BUILD)
 	$(CC) -O2 -I$(MGBA_PREFIX)/include test_compare.c -L$(MGBA_PREFIX)/lib -lmgba -Wl,-rpath,$(MGBA_PREFIX)/lib -o $@
-test-comparison: comparison $(COMPARE_BUILD)/test_compare
+$(COMPARE_BUILD)/test_info_monitor: test_info_monitor.c info_monitor.c info_rx.c info_monitor.h info_rx.h sine256.h | $(COMPARE_BUILD)
+	$(CC) -O2 -Wall -Wextra test_info_monitor.c info_monitor.c info_rx.c -o $@
+test-comparison: comparison $(COMPARE_BUILD)/test_compare $(COMPARE_BUILD)/test_info_monitor
 	python3 gen_reference.py
+	$(COMPARE_BUILD)/test_info_monitor
 	$(COMPARE_BUILD)/test_compare $(COMPARE_BUILD)/baud-modem-comparison.gba
 	python3 verify_reference.py
 

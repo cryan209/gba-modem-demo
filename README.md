@@ -760,3 +760,39 @@ Regression:
   in addition to the five host and two ARM V.8 mute controls.
   Peak ARM7 block 7009/8192 cycles (85.56%), zero audio deadline misses.
   Physical GBA not tested. Run `make test DUPLEX=1 NEGOTIATE=1`.
+
+## Actual INFO capture monitor on GBA (v0.14.0)
+
+In `baud-modem-comparison.gba`, choose V.34, V.90 or V.92 with Up/Down,
+start with A, then Select for the **capture RX log**. The two original
+native-engine G.711 line recordings still play at normal speed. A
+separate fixed-point receiver processes each expanded signed PCM sample
+at the original 8 kHz source clock as it is played, before the 8192 Hz
+speaker-rate conversion.
+
+The monitor searches three timing hypotheses per expected frame format
+and source, with a broad nine-second acquisition interval. It uses the
+CRC and fill validation from v0.13.0 and does not use saved frame
+timestamps or message bytes. It shows the original source's recovered
+message body and CRC in hex, plus detection time relative to the start
+of the original capture. Hold L/R to mute only the relevant receiver;
+the recorded sound still plays. Only the first valid frame of each
+format is logged. V.32bis continues to use the separate interactive
+live ROM for genuine data and training reception.
+
+![V.34 actual GBA INFO log](docs/gba-v34-info.png)
+![V.92 actual GBA INFO log](docs/gba-v92-info.png)
+
+mGBA verifies seven original capture frames: V.34 caller INFO1c,
+V.90/V.92 caller INFO1a and answerer INFO0d/INFO1d, with every received
+body and CRC byte checked in ARM RAM and on the rendered log. Six
+independent keypad mute runs produce no frames on the muted lane,
+while the other source continues decoding. A host regression prepends
+0–13 silent samples and reverses polarity: 84 captures, 196 exact
+frames, no additional accepted frames. Native INFO0a and V.34
+answer-side INFO remain unqualified; their rows say NO FRAME.
+
+Peak ARM7 measured load 88.28%, zero audio deadlines missed in all
+four playback modes with the log open during training. Source CRCs remain exact; independent speaker correlations remain above 0.99. This is
+real receive analysis of playback, not a live V.34/V.90/V.92 modem,
+not full training/retrain and not physical hardware qualification.
