@@ -2,7 +2,7 @@
 
 A bare-metal ARM7TDMI dial-up modem sound synthesizer for the Game Boy
 Advance. The main ROM carries out receiver-driven V.8 startup followed
-by a V.90 Phase 2 INFO/probe receiver and initial Phase 3 sync/PP/TRN receiver, followed by scripted later training and simultaneous data-mode sounds.
+by a V.90 Phase 2 INFO/probe receiver, initial Phase 3 sync/PP/TRN and downstream TRN1d/Jd/J'd reception, followed by scripted later training and simultaneous data-mode sounds.
 There are no prerecorded audio samples, no external line audio and no
 actual telephone or network connection. The stereo ROM also contains a
 live fixed-point V.21 receiver which demodulates its internal V.8 signals.
@@ -31,7 +31,7 @@ presents both sides of a simulated V.90 startup, from dial tone to
 downstream data-mode flags. Most stages are presented successively in mono, with the answer tone
 remaining audible during the initial CM and Ri continuing while CPt is
 transmitted. The original stereo monitor used a fixed schedule; the main v0.4.0 ROM
-uses actual V.8 receiver results to advance startup. From v0.13.0, all four V.90 Phase 2 INFO messages must also decode successfully before training. Since v0.15.0, probe spectra and L1/L2 power ratios are also validated, while probe timing remains locally scheduled. Since v0.16.0, initial Phase 3 S/Sbar and Sd/Sdbar also require actual spectral and phase-reversal validation; subsequent training remains scripted. A gentle three-tap FIR on the digital speaker
+uses actual V.8 receiver results to advance startup. From v0.13.0, all four V.90 Phase 2 INFO messages must also decode successfully before training. Since v0.15.0, probe spectra and L1/L2 power ratios are also validated, while probe timing remains locally scheduled. Since v0.16.0, initial Phase 3 S/Sbar and Sd/Sdbar require actual spectral and phase-reversal validation; PP/TRN and downstream TRN1d/Jd/J'd were added in v0.17/v0.18. Later training remains scripted. A gentle three-tap FIR on the digital speaker
 monitor and full-range DIL scaling reduce the harshness and avoid clipping;
 the DS0 codeword stream is unmodified.
 
@@ -900,4 +900,47 @@ caller TRAINING row has four lamps: S, S-bar, PP and TRN reception.
 This is nominal clean-line reception, with locally known symbol
 timing and PP phase/gain estimation, not yet an adaptive equalizer,
 frequency/timing recovery, or successful native capture acquisition.
-The later Ja/DIL/CP/data and downstream training remain reference-driven.
+The later Ja/DIL/CP/data remain reference-driven; as of v0.18.0 the downstream TRN1d/Jd/J'd are also decoded.
+
+## Actual downstream TRN1d, Jd and J'd reception (v0.18.0)
+
+The full-call ROM now recovers DS0 symbol signs from the actual signed
+PCM at the nominal 8000:8192 receive clock. It compensates for the
+one-DS0 group delay of the three-tap speaker filter, including the
+training-stage boundaries. TRN1d verifies every GPC-descrambled one;
+Jd uses the received final TRN sign for differential decoding and
+preserves the received scrambler state. It parses Jd's 72-bit framing,
+reserved/fill/start bits, rate capability mask, lookahead and CRC-16.
+Repeated frames must match the first independently validated message,
+not the transmit fixture. J'd verifies 12 descrambled zeros.
+
+ARM full-call reception: 20,004/20,004 TRN1d bits, eight CRC-valid
+Jd frames, 12/12 J'd zeros, rate mask `3FFFFF`, parameters `4`
+(shaping lookahead 1); zero errors. Three separate actual shoulder-button
+mutes block the following stage. The final delayed Jd bit is received
+on entry to J'd and the final J'd bit on entry to DIL. The right
+TRAINING row lights Sd/Sd-bar/TRN1d/Jd as each qualifies, with J'd
+indicated on the DIL row.
+
+- 24 independent varying gain/rate-mask/parameter waveforms: 48,960 TRN
+  bits, 72 Jd frames and 288 J'd zeros exact. 144 negative controls include
+  bit corruption, CRC failure, inconsistent repeats, bad reserved bits,
+  invalid empty mask and wrong J'd.
+- Production-engine native V.90 and V.92 G.711 captures: 20,004 TRN bits
+  each plus seven and six CRC-valid Jd frames respectively; V.90's
+  12 J'd zeros exact (V.92 transition not treated as J'd).
+- Optional independent **Eicon Diva Server PRI** reference captures
+  of its original firmware connecting to a physical USR Courier:
+  both 30,000-bit TRN1d sequences exact, 13 and 14 actual CRC-valid
+  Jd frames; each advertised mask `3FFFFF`, params `C` (lookahead 3,
+  unlike our fixture), and 12 J'd zeros each. The native test finds Sd/Sbar
+  by the six-codeword pattern rather than a stored offset. These captures
+  stay in the v90modem checkout; nothing from their firmware is embedded.
+  Set `EICON_ORACLES` to the archive directory for the optional test.
+
+All existing earlier receive gates and the original full-call PCM and
+DS0/primary source CRCs remain unchanged. ARM7/mGBA peak load is
+7167/8192 cycles (87.49%), zero audio deadline misses. Physical GBA
+not tested. The receiver uses nominal
+local timing and filter-delay compensation; no claim of live physical
+telephone-line acquisition, DIL/CP/data reception or a full V.92 controller.

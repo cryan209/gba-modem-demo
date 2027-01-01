@@ -31,10 +31,15 @@ static void run(demo_t *s,unsigned fault)
             const call_event_t *e[]={&s->caller.e[10],&s->caller.e[11],&s->answer.e[7],&s->answer.e[8]};
             s->mute=(s->t>=e[n]->start&&s->t<e[n]->end)?(n<2?1:2):0;
         }
-        if(fault>=19&&s->v8_result==1){
+        if(fault>=19&&fault<21&&s->v8_result==1){
             unsigned n=fault-19;
             const call_event_t *e=&s->caller.e[12+n];
             s->mute=(s->t>=e->start&&s->t<e->end)?1:0;
+        }
+        if(fault>=21&&s->v8_result==1){
+            unsigned n=fault-21;
+            const call_event_t *e=&s->answer.e[9+n];
+            s->mute=(s->t>=e->start+(n?4:0)&&s->t<e->end)?2:0;
         }
         int8_t x,y;demo_next(s,&x,&y);
     }
@@ -43,7 +48,7 @@ int main(void)
 {
     demo_t normal,s;run(&normal,0);
     if(normal.v8_result!=1 || normal.rx_low.ci!=4 || normal.rx_low.cm<2 ||
-       normal.primary_mask!=3||normal.pp_good!=200||normal.pp_bad||normal.trn_good!=4000||normal.trn_bad||normal.sync_mask!=15||normal.probe_mask!=15||normal.info_mask!=15 || normal.rx_high.jm<2 || normal.rx_low.cj!=1 || !normal.source_symbols)return 1;
+       normal.down_mask!=7||normal.down.trn_good!=20004||normal.down.trn_bad||normal.down.frames!=8||normal.down.frame_bad||normal.down.prime_good!=12||normal.down.prime_bad||normal.primary_mask!=3||normal.pp_good!=200||normal.pp_bad||normal.trn_good!=4000||normal.trn_bad||normal.sync_mask!=15||normal.probe_mask!=15||normal.info_mask!=15 || normal.rx_high.jm<2 || normal.rx_low.cj!=1 || !normal.source_symbols)return 1;
     for(unsigned i=1;i<=5;i++){
         run(&s,i);
         unsigned expect_answer=(i<=1)?0:(i<=3)?1:2;
@@ -84,5 +89,11 @@ int main(void)
         printf("Missing primary training %u: following stage blocked PASS\n",k);
     }
     printf("PP %u/%u symbols, TRN %u/%u decoded one bits\n",normal.pp_good,normal.pp_bad,normal.trn_good,normal.trn_bad);
+    for(unsigned k=0;k<3;k++){
+        run(&s,21+k);
+        if(s.down_failed!=k+1||s.down_mask!=(1u<<k)-1)return 8;
+        printf("Missing downstream training %u: following phase blocked PASS\n",k);
+    }
+    printf("Downstream TRN %u, Jd %u CRC valid, Jd prime %u zero bits\n",normal.down.trn_good,normal.down.frames,normal.down.prime_good);
     return 0;
 }

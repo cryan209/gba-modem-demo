@@ -42,6 +42,7 @@ typedef struct {
     uint32_t probe_mask,probe_failed,probe_energy[4],probe_notches[4];
     uint32_t sync_mask,sync_failed;
     uint32_t primary_mask,primary_failed,pp_good,pp_bad,trn_good,trn_bad,pp_crc,trn_crc;
+    uint32_t down_mask,down_failed,trnd_good,trnd_bad,jd_frames,jd_bad,jdp_good,jdp_bad,jd_mask,jd_params,trnd_crc,jd_crc;
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -198,6 +199,19 @@ static void panel_update(void)
     DEBUG.pp_good=tones.pp_good; DEBUG.pp_bad=tones.pp_bad; DEBUG.trn_good=tones.trn_good; DEBUG.trn_bad=tones.trn_bad;
     DEBUG.pp_crc=tones.pp_crc;DEBUG.trn_crc=tones.trn_crc;
     PAL[137]=(tones.primary_mask&1)?LIT_L:DIM;PAL[138]=(tones.primary_mask&2)?LIT_L:DIM;
+    DEBUG.down_mask=tones.down_mask;DEBUG.down_failed=tones.down_failed;
+    if(tones.down_mask||tones.down_failed){
+        DEBUG.trnd_good=tones.down.trn_good;DEBUG.trnd_bad=tones.down.trn_bad;
+        DEBUG.jd_frames=tones.down.frames;DEBUG.jd_bad=tones.down.frame_bad;
+        DEBUG.jdp_good=tones.down.prime_good;DEBUG.jdp_bad=tones.down.prime_bad;
+        DEBUG.jd_mask=tones.down.rate_mask;DEBUG.jd_params=tones.down.params;
+        DEBUG.trnd_crc=tones.down.trn_crc;DEBUG.jd_crc=tones.down.jd_crc;
+    }else{
+        DEBUG.trnd_good=DEBUG.trnd_bad=DEBUG.jd_frames=DEBUG.jd_bad=0;
+        DEBUG.jdp_good=DEBUG.jdp_bad=DEBUG.jd_mask=DEBUG.jd_params=0;
+        DEBUG.trnd_crc=DEBUG.jd_crc=0;
+    }
+    for(unsigned n=0;n<3;n++)PAL[139+n]=(tones.down_mask&(1u<<n))?LIT_R:DIM;
     for(unsigned n=0;n<4;n++)PAL[133+n]=(tones.sync_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
     for(unsigned n=0;n<4;n++){
         if(tones.probe_mask&(1u<<n)){DEBUG.probe_energy[n]=tones.probes[n].signal;DEBUG.probe_notches[n]=tones.probes[n].notches;}
@@ -205,8 +219,8 @@ static void panel_update(void)
         PAL[129+n]=(tones.probe_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
     }
     for(unsigned n=0;n<4;n++)PAL[125+n]=(tones.info_mask&(1u<<n))?(n&1?LIT_R:LIT_L):DIM;
-    PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed)?RGB(31,3,3):RGB(31,23,8);
-    PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed)?RGB(31,3,3):PAL[0];
+    PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed)?RGB(31,3,3):RGB(31,23,8);
+    PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed)?RGB(31,3,3):PAL[0];
 #endif
     DEBUG.tx_left_stage=lane_stage(&tones.caller);DEBUG.tx_right_stage=lane_stage(&tones.answer);
     DEBUG.ui_updates++;DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;DEBUG.cpu_percent=shown_pct;
@@ -241,7 +255,9 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     rect(226,53,4,6,131);rect(234,53,4,6,132);
     rect(90,61,4,6,133);rect(98,61,4,6,134);
     rect(106,61,4,6,137);rect(114,61,4,6,138);
-    rect(226,61,4,6,135);rect(234,61,4,6,136);
+    rect(210,61,4,6,135);rect(218,61,4,6,136);
+    rect(226,61,4,6,139);rect(234,61,4,6,140);
+    rect(234,69,4,6,141);
     text(8,145,"A RESTART B STOP L/R MUTE",2,1);
     text(184,145,"TIMEOUT",124,1);
 #else

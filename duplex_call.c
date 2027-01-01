@@ -84,6 +84,7 @@ void duplex_reset(duplex_call_t *s)
     s->sync_index=s->sync_mask=s->sync_failed=0;
     s->primary_mask=s->primary_failed=s->pp_good=s->pp_bad=s->trn_good=s->trn_bad=0;
     s->pp_crc=s->trn_crc=0;
+    s->down_index=s->down_mask=s->down_failed=0;
     s->v8_end=UINT32_MAX;
     s->end=t+MS(12000);
 #else
@@ -232,6 +233,39 @@ static void receive_primary(duplex_call_t *s,int8_t left)
     }
 }
 
+/* Recover the delayed DS0 polarity from the actual speaker samples.
+ * TRN1d learns the GPC state from waveform; Jd is checked for sync,
+ * CRC and repeat consistency rather than compared against TX bits.
+ * Account for one DS0 of smoothing delay at each stage boundary. */
+__attribute__((noinline))
+static void receive_down(duplex_call_t *s,int8_t right)
+{
+    unsigned n=s->down_index,t=s->t-1;
+    const call_event_t *e=&s->answer.e[9+n];
+    if(t<e->start)return;
+    if(t==e->start){if(!n)pcm_train_init(&s->down);else pcm_train_enter(&s->down,n);}
+    pcm_train_push(&s->down,(s->mute&2)?0:right);
+    if(t==e->start){
+        if(n==1&&(s->down.trn_good!=TRN1_SAMPLES||s->down.trn_bad))s->down_failed=1;
+        if(n==2&&(s->down.frames!=JD_REPS||s->down.frame_bad))s->down_failed=2;
+        if(n==3){
+            if(s->down.prime_good!=12||s->down.prime_bad)s->down_failed=3;
+            else{s->down_mask|=4;s->down_index=4;}
+        }
+    }
+    if(t+1==e->end&&n<3){
+        if(!n){
+            if(s->down.trn_good==TRN1_SAMPLES-1&&!s->down.trn_bad)s->down_mask|=1;
+            else s->down_failed=1;
+        }else if(n==1){
+            if(s->down.frames==JD_REPS-1&&s->down.frame_pos==71&&pcm_train_partial_ok(&s->down))s->down_mask|=2;
+            else s->down_failed=2;
+        }else if(s->down.prime_good!=11||s->down.prime_bad)s->down_failed=3;
+        if(!s->down_failed)s->down_index++;
+    }
+    if(s->down_failed){s->end=s->t;s->stage=DONE;}
+}
+
 #endif
 static int8_t lane_sample(call_lane_t *lane,uint32_t t,unsigned *active)
 {
@@ -271,6 +305,7 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
             if(!s->info_failed&&s->probe_index<4&&s->t>s->caller.e[7].start)receive_probe(s,*left,*right);
             if(s->info_mask==15&&s->probe_index==4&&s->sync_index<2&&s->t>(s->sync_index?s->answer.e[7].start:s->caller.e[10].start))receive_sync(s,*left,*right);
             if(!s->sync_failed&&s->sync_index==1&&s->primary_mask!=3&&s->t>s->caller.e[12].start)receive_primary(s,*left);
+            if(s->sync_index==2&&s->primary_mask==3&&s->down_index<4&&s->t>s->answer.e[9].start)receive_down(s,*right);
         }
 #else
         if(s->stage<=CJ||s->stage==CI){
