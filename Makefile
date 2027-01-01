@@ -26,7 +26,7 @@ INFO_OBJ = $(if $(filter 1,$(NEGOTIATE)),$(BUILD)/info_rx.o $(BUILD)/probe_rx.o 
 INFO_SRC = $(if $(filter 1,$(NEGOTIATE)),info_rx.c probe_rx.c sync_rx.c primary_rx.c pcm_train_rx.c dil_rx.c phase4_rx.c data_rx.c,)
 DUPLEX_OBJ = $(if $(filter 1,$(DUPLEX)),$(BUILD)/duplex_call.o $(BUILD)/v21_rx.o $(INFO_OBJ),)
 DUPLEX_SRC = $(if $(filter 1,$(DUPLEX)),duplex_call.c v21_rx.c $(INFO_SRC),)
-FIXTURES = protocol_fixture.h $(wildcard protocol_fixture_*.h) data_payload.h
+FIXTURES = dil_profiles.h dil_profiles.inc protocol_fixture.h $(wildcard protocol_fixture_*.h) data_payload.h
 CFLAGS_ARM = $(DEMO_FLAGS) --target=arm-none-eabi -mcpu=arm7tdmi -marm -O2 -ffreestanding -fno-builtin -fno-stack-protector -Wall -Wextra $(if $(filter 1,$(NEGOTIATE)),-ffunction-sections -fdata-sections,)
 .PHONY: all clean
 all: $(BUILD)/baud-modem.gba
@@ -38,6 +38,8 @@ $(BUILD)/modem_tones.o: modem_tones.c modem_tones.h sine256.h $(FIXTURES) rrc_ta
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/duplex_call.o: duplex_call.c duplex_call.h modem_tones.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h $(FIXTURES) | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
+dil_profiles.inc: gen_dil_profiles.py $(wildcard protocol_fixture_*.h)
+	python3 gen_dil_profiles.py
 primary_rx_tables.h: gen_primary_rx.py
 	python3 gen_primary_rx.py
 $(BUILD)/pcm_train_rx.o: pcm_train_rx.c pcm_train_rx.h | $(BUILD)
@@ -50,6 +52,8 @@ $(BUILD)/phase4_rx.o: phase4_rx.c phase4_rx.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 data_payload.h: gen_data_payload.py protocol_fixture_4.h
 	python3 gen_data_payload.py
+tx_frame_log.h: data_payload.h
+	@test -f $@ || python3 gen_data_payload.py
 hdlc_rx_tables.h: gen_hdlc_rx.py
 	python3 gen_hdlc_rx.py
 data_slice_tables.h: gen_data_slice.py
@@ -58,7 +62,7 @@ $(BUILD)/data_rx.o: data_rx.c data_rx.h hdlc_rx_tables.h data_slice_tables.h | $
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 ja_rules.h: gen_ja_rules.py
 	python3 gen_ja_rules.py
-$(BUILD)/primary_rx.o: primary_rx.c primary_rx.h primary_rx_tables.h ja_rules.h | $(BUILD)
+$(BUILD)/primary_rx.o: primary_rx.c primary_rx.h primary_rx_tables.h ja_rules.h dil_profiles.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/sync_rx.o: sync_rx.c sync_rx.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
@@ -68,7 +72,9 @@ $(BUILD)/info_rx.o: info_rx.c info_rx.h sine256.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/v21_rx.o: v21_rx.c v21_rx.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
-$(BUILD)/gba_main.o: gba_main.c modem_tones.h demo.h duplex_call.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h font5x7.h $(FIXTURES) | $(BUILD)
+aux_font_rows.h: gen_aux_font.py font5x7.h
+	python3 gen_aux_font.py
+$(BUILD)/gba_main.o: gba_main.c aux_font_rows.h tx_frame_log.h modem_tones.h demo.h duplex_call.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h font5x7.h $(FIXTURES) | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/baud-modem.elf: $(BUILD)/boot.o $(BUILD)/modem_tones.o $(BUILD)/gba_main.o $(DUPLEX_OBJ) gba.ld
 	$(LD_ARM) $(if $(filter 1,$(NEGOTIATE)),--gc-sections,) -T gba.ld -Map $(BUILD)/baud-modem.map $(filter %.o,$^) -o $@
@@ -79,7 +85,11 @@ clean:
 	rm -rf $(BUILD)
 
 MGBA_PREFIX ?= /opt/homebrew/opt/mgba
-.PHONY: test test-v21 test-negotiation
+.PHONY: test test-v21 test-negotiation test-ui
+$(BUILD)/test_ui_mgba: test_ui_mgba.c font5x7.h modem_tones.h dil_profiles.h | $(BUILD)
+	$(CC) -O2 -I$(MGBA_PREFIX)/include test_ui_mgba.c -L$(MGBA_PREFIX)/lib -lmgba -Wl,-rpath,$(MGBA_PREFIX)/lib -o $@
+test-ui: $(BUILD)/baud-modem.gba $(BUILD)/test_ui_mgba
+	$(BUILD)/test_ui_mgba $(BUILD)/baud-modem.gba
 $(BUILD)/test_mgba: test_mgba.c modem_tones.c $(DUPLEX_SRC) demo.h duplex_call.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h hdlc_rx_tables.h data_slice_tables.h dil_rx_tables.h primary_rx_tables.h ja_rules.h modem_tones.h sine256.h $(FIXTURES) rrc_tables.h | $(BUILD)
 	$(CC) $(DEMO_FLAGS) -O2 -I$(MGBA_PREFIX)/include test_mgba.c modem_tones.c $(DUPLEX_SRC) -L$(MGBA_PREFIX)/lib -lmgba -Wl,-rpath,$(MGBA_PREFIX)/lib -o $@
 $(BUILD)/test_v21_rx: test_v21_rx.c v21_rx.c v21_rx.h | $(BUILD)
@@ -99,8 +109,8 @@ $(BUILD)/test_primary_rx: test_primary_rx.c modem_tones.c primary_rx.c primary_r
 EICON_ORACLES ?= $(HOME)/v90modem/reference-data/artifacts/eicon-digital-downstream
 $(BUILD)/test_pcm_train_rx: test_pcm_train_rx.c pcm_train_rx.c pcm_train_rx.h | $(BUILD)
 	$(CC) -O2 -Wall -Wextra test_pcm_train_rx.c pcm_train_rx.c -o $@
-$(BUILD)/test_dil_rx: test_dil_rx.c dil_rx.c dil_rx.h dil_rx_tables.h $(FIXTURES) | $(BUILD)
-	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_dil_rx.c dil_rx.c -o $@
+$(BUILD)/test_dil_rx: test_dil_rx.c modem_tones.c dil_rx.c dil_rx.h dil_rx_tables.h $(FIXTURES) | $(BUILD)
+	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_dil_rx.c modem_tones.c dil_rx.c -o $@
 $(BUILD)/test_phase4_rx: test_phase4_rx.c phase4_rx.c phase4_rx.h | $(BUILD)
 	$(CC) -O2 -Wall -Wextra test_phase4_rx.c phase4_rx.c -o $@
 $(BUILD)/test_packed_mapper: test_packed_mapper.c modem_tones.c modem_tones.h rrc_tables.h $(FIXTURES) | $(BUILD)

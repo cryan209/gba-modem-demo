@@ -26,4 +26,8 @@ b[178]=0x96
 b[179:189]=bytes(10)
 b[189]=(-0x19-sum(b[160:189]))&255
 b[190:192]=bytes(2)
+# Real cartridges have power-of-two address decoding. mGBA can mistake
+# a larger homebrew image at or below 256 KiB for a multiboot binary.
+if len(b)>131072:
+    b.extend(b'\xff'*(max(524288,1<<(len(b)-1).bit_length())-len(b)))
 p.write_bytes(b)

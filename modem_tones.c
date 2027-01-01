@@ -12,6 +12,9 @@
 #include "protocol_fixture.h"
 #ifdef GBA_NEGOTIATE
 #include "data_payload.h"
+#include "dil_profiles.h"
+#include "dil_profiles.inc"
+unsigned dil_selection=4;
 #endif
 #if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__) && defined(__clang__)
 #pragma clang section rodata=""
@@ -238,6 +241,25 @@ static void map_frame(modem_tones_t *s)
     }
     s->dframe_pos=0;
 }
+#ifdef GBA_NEGOTIATE
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((noinline))
+#endif
+static uint8_t dil_alt_code(modem_tones_t *s)
+{
+            const dil_profile_t *p=&dil_profiles[dil_selection];
+            unsigned train=p->train[s->msg_pos],chord=train>>4;
+            unsigned u=p->tp[s->dil_tp]?train:p->ref[chord];unsigned positive=p->sp[s->dil_sp];
+            if(++s->dil_sp==p->sp_n)s->dil_sp=0;
+            if(++s->dil_tp==p->tp_n)s->dil_tp=0;
+            if(++s->symbol_index==(p->h[chord]+1u)*6u){
+                s->symbol_index=s->dil_sp=s->dil_tp=0;
+                if(++s->msg_pos==p->train_n)s->msg_pos=0;
+            }
+    if(++s->pcm_slot==6)s->pcm_slot=0;
+    return (uint8_t)((127-u)|(positive?128:0));
+}
+#endif
 static uint8_t digital_code(modem_tones_t *s)
 {
     unsigned u=80,positive=0;
@@ -252,6 +274,9 @@ static uint8_t digital_code(modem_tones_t *s)
         s->sign^=gpc(s,bit);positive=s->sign;break;
     }
     case DIL: {
+        #ifdef GBA_NEGOTIATE
+        if(dil_selection!=4)return dil_alt_code(s);
+#endif
         unsigned segment=s->msg_pos, train=DIL_TRAIN[segment];
         unsigned chord=train>>4;
         u=DIL_TP[s->dil_tp]?train:DIL_REF[chord];
@@ -369,7 +394,11 @@ static void upstream_symbol(modem_tones_t *s,int16_t *re,int16_t *im)
     } else {
         const uint8_t *message=0; unsigned len=0;
         switch(s->stage){
-        case UP_JA:message=JA_BITS;len=JA_BITS_N;break;
+        case UP_JA:
+#ifdef GBA_NEGOTIATE
+            if(dil_selection!=4){message=dil_profiles[dil_selection].ja;len=dil_profiles[dil_selection].ja_n;break;}
+#endif
+            message=JA_BITS;len=JA_BITS_N;break;
         case UP_CPT:message=CPT_BITS;len=CPT_BITS_N;break;
         case UP_CP:message=CP_BITS;len=CP_BITS_N;break;
         case UP_CPA:message=CPA_BITS;len=CPA_BITS_N;break;

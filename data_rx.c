@@ -7,6 +7,11 @@
 #define ROM_DATA
 #endif
 #ifdef GBA_NEGOTIATE
+#if defined(__arm__) && !defined(__APPLE__)
+uint32_t gba_payload_log[64] __attribute__((section(".ewram")));
+#else
+uint32_t gba_payload_log[64];
+#endif
 extern const uint8_t baud_reverse6[64];
 #define rev baud_reverse6
 #else
@@ -19,6 +24,7 @@ COLD void data_rx_init(data_rx_t *r)
     r->previous=0;r->scrambler=0;
     r->bit_hash=r->byte_hash=r->working_hash=2166136261u;
     r->raw=r->raw_count=r->sync=r->ones=r->byte=r->bit_count=r->frame_bytes=r->tail0=r->tail1=0;
+    r->recent=r->valid_recent=0;
     r->flags=r->frames=r->bad_frames=r->bytes=r->stuffed=r->decoded_bits=0;r->crc=65535;
 }
 COLD void data_rx_enter(data_rx_t *r)
@@ -43,7 +49,7 @@ static const uint16_t crc4[16]={0,0x1081,0x2102,0x3183,0x4204,0x5285,0x6306,0x73
 static void octet(data_rx_t *r,unsigned b)
 {
     unsigned c=r->crc^b;c=(c>>4)^crc4[c&15];r->crc=(c>>4)^crc4[c&15];
-    if(r->frame_bytes>=2)r->working_hash=(r->working_hash^r->tail0)*16777619u;
+    if(r->frame_bytes>=2){r->working_hash=(r->working_hash^r->tail0)*16777619u; r->recent=(r->recent<<8)|r->tail0;}
     r->tail0=r->tail1;r->tail1=b;r->frame_bytes++;
 }
 #include "hdlc_rx_tables.h"
@@ -62,11 +68,14 @@ COLD static void flag(data_rx_t *r)
 {
     if(r->sync&&(r->frame_bytes||r->bit_count)){
         if(r->frame_bytes>=2&&!r->bit_count&&r->crc==0xf0b8){
-            r->frames++;r->bytes+=r->frame_bytes-2;r->byte_hash=r->working_hash;
+            #ifdef GBA_NEGOTIATE
+            gba_payload_log[r->frames&63]=r->recent;
+#endif
+            r->frames++;r->bytes+=r->frame_bytes-2;r->byte_hash=r->working_hash;r->valid_recent=r->recent;
         }else{r->bad_frames++;r->failed=3;}
     }
     r->flags++;r->ones=r->byte=r->bit_count=r->frame_bytes=0;
-    r->crc=65535;r->working_hash=r->byte_hash;r->sync=1;
+    r->crc=65535;r->working_hash=r->byte_hash;r->sync=1;r->recent=0;
 }
 /* The queue stores up to seven undecided bits, LSB-first. Test all
  * possible eight-bit flags in the combined 13-bit word in parallel.

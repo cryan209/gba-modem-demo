@@ -11,14 +11,22 @@ payload in both directions; see the [v0.11.0 receiver](#actual-144-kbits-v32bis-
 **[Download the ROMs](https://github.com/cryan209/gba-modem-demo/releases/latest)**
 
 Open `baud-modem-full-call.gba` in mGBA or on a GBA flash cartridge.
-The call starts automatically; **A** restarts, **B** stops. Hold **L** or
+The blue-gradient wordmark animates into the live panel, then the call starts automatically.
+**A** restarts, **B** stops, **Select** switches between panel and scrolling
+TX/RX log, and **Start** opens the lab menu. In the menu, Up/Down selects
+a row, Left/Right changes the DIL profile or signal, and A applies the
+profile and starts a full call (or starts a continuous signal loop).
+B/Start returns to the panel; Up/Down scrolls the log. Loop mode is live
+TX synthesis only, not an RX acceptance test. Hold **L** or
 **R** to mute the corresponding internal receiver and watch negotiation
 time out. Stereo
 headphones separate caller (left) and answerer (right). The built-in
 mono speaker mixes the two signals.
 
-![Training phase on the GBA](docs/gba-training.png)
-![Data mode on the GBA](docs/gba-data.png)
+![Animated wordmark](docs/gba-intro.png)
+![Current full-call panel](docs/gba-panel.png)
+![Selectable DIL and signal loops](docs/gba-menu.png)
+![Live TX/RX log](docs/gba-log.png)
 
 Screenshots are actual mGBA frames from the receiver-driven V.8 demo; the current main ROM also receives Phase 2 INFO.
 Physical hardware has not yet been tested.
@@ -61,7 +69,23 @@ on ARM7. The upstream continuous V.34 mapper remains unported.
 
 ## Profiles
 
-Four separate ROMs use different DIL descriptors and matching Ja messages,
+The full-call ROM now lets you select all five profiles in the menu:
+V90MODEM (default Ja), SmartLink ADI, Conexant CX93001, Courier Style and
+V90 Full Duplex (the original measurement profile). Each full call uses
+the selected descriptor in its actual Ja transmitter, verifies three
+received repetitions, and measures the actual DIL samples. The original
+measurement descriptor uses the independent Ja CRC parser; the four
+other known profiles currently require an exact decoded match to their
+prevalidated CRC-bearing descriptor rather than arbitrary Ja negotiation.
+The DIL receiver reports the range of compatible U-codes from received
+speaker PCM, including quantization ambiguity. Phase 4 and all 50
+downstream HDLC frames continue to use the same validated data-mode
+configuration. The log contains stage transitions, actually decoded V.8
+bytes, INFO body prefixes, training results and the final four payload
+bytes of every transmitted and CRC-accepted received HDLC frame. Analog TX fixture stages and
+spectrum/sync measurements are distinguished from demodulated RX.
+
+Four separate legacy ROMs also use different DIL descriptors and matching Ja messages,
 all synthesized on the GBA rather than replayed:
 
 | PROFILE | Descriptor | DIL duration |

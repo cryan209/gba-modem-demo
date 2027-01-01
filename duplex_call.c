@@ -4,6 +4,7 @@
 #include "protocol_fixture.h"
 #ifdef GBA_NEGOTIATE
 #include "data_payload.h"
+#include "dil_profiles.h"
 #endif
 static uint32_t add(call_lane_t *lane,unsigned stage,uint32_t at,uint32_t duration)
 {
@@ -39,13 +40,22 @@ static void schedule_phase2(duplex_call_t *s,uint32_t t)
      * during the tail of Ja, which stops as Sd-bar arrives. */
     t=a_end+MS(100);
     a_end=A(UP_S,t);a_end=A(UP_SBAR,a_end);a_end=A(UP_PP,a_end);
-    a_end=A(UP_TRN,a_end);a_end=A(UP_JA,a_end);
+    a_end=A(UP_TRN,a_end);
+#ifdef GBA_NEGOTIATE
+    a_end=add(a,UP_JA,a_end,(dil_profiles[dil_selection].ja_n*2*RATE+3199)/3200);
+#else
+    a_end=A(UP_JA,a_end);
+#endif
     d_end=D(SD,a_end-stage_samples[SD]-stage_samples[SD_BAR]);
     d_end=D(SD_BAR,d_end);d_end=D(TRN1D,d_end);d_end=D(JD,d_end);
     a_end=A(UP_S2,d_end-stage_samples[UP_S2]);
     d_end=D(JD_PRIME,d_end);
     a_end=A(UP_SBAR2,d_end);
+    #ifdef GBA_NEGOTIATE
+    d_end=add(d,DIL,d_end,(dil_profiles[dil_selection].samples*128+124)/125);
+#else
     d_end=D(DIL,d_end);
+#endif
     a_end=A(UP_S3,d_end-stage_samples[UP_S3]);
     a_end=A(UP_SBAR3,a_end);
     /* Phase 4: Ri runs throughout CPt. The digital start of MP permits
@@ -162,7 +172,9 @@ static void receive_info(duplex_call_t *s,int8_t left,int8_t right)
         info_rx_t *r=&s->info[lane];
         if(t==e->start)info_rx_init(r,RATE,lane?1200:2400,n==0?49:n==1?62:n==2?70:109,4200);
         info_rx_push(r,(s->mute&(1u<<lane))?0:(lane?right:left));
-        if(r->valid)s->info_mask|=1u<<n;
+        if(r->valid){s->info_mask|=1u<<n;
+            s->info_prefix[n]=((uint32_t)r->body[0]<<24)|((uint32_t)r->body[1]<<16)|((uint32_t)r->body[2]<<8)|r->body[3];
+        }
         if(t+1==e->end && !r->valid){
             s->info_failed=n+1;s->end=s->t;
             s->stage=DONE;return;
@@ -262,7 +274,7 @@ static void receive_ja(duplex_call_t *s,int8_t left)
             s->ja_hash=s->primary.ja_first_hash;
             /* Digital side currently implements this measurement
              * descriptor only; reject a different valid request. */
-            if(s->ja_hash==0x52c3be50u)s->ja_frames=3;
+            if(dil_selection!=4||s->ja_hash==0x52c3be50u)s->ja_frames=3;
             else s->ja_bad=1;
         }
     }
@@ -417,7 +429,7 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
                     if(s->t>e->start&&s->t<=e->end){
                         dil_rx_push(&s->dil,(s->mute&2)?0:*right);
                         if(s->t==e->end){
-                            if(s->dil.symbols==DIL_SAMPLES&&s->dil.good==DIL_TRAIN_N&&!s->dil.bad)s->down_mask|=8;
+                            if(s->dil.symbols==dil_profiles[dil_selection].samples&&s->dil.good==dil_profiles[dil_selection].segments&&!s->dil.bad)s->down_mask|=8;
                             else{s->down_failed=4;s->end=s->t;s->stage=DONE;}
                         }
                     }

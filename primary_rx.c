@@ -50,6 +50,20 @@ COLD void primary_rx_ja(primary_rx_t *r)
  * The independent framing table specifies CRC inclusion, sync/start/fill.
  * Compare repetitions by their actual decoded pair hash. */
 #include "ja_rules.h"
+#include "dil_profiles.h"
+COLD static void ja_alt_pair(primary_rx_t *r,unsigned b)
+{
+    const dil_profile_t *d=&dil_profiles[dil_selection];
+    unsigned p=r->ja_pos*2;
+    r->ja_hash=(r->ja_hash^b)*16777619u;
+    /* Validate exact received bits of the prevalidated CRC-bearing descriptor. */
+    if(b!=(unsigned)(d->ja[p]|(d->ja[p+1]<<1)))r->ja_bad=1;
+    if(++r->ja_pos==d->ja_n/2){
+        if(!r->ja_frames)r->ja_first_hash=r->ja_hash;
+        if(!r->ja_bad)r->ja_frames++;
+        r->ja_pos=0;r->ja_hash=2166136261u;
+    }
+}
 COLD static void ja_finish(primary_rx_t *r)
 {
     if(r->ja_crc||((r->ja_head[0]>>18)&255)!=120||
@@ -62,6 +76,7 @@ COLD static void ja_finish(primary_rx_t *r)
 }
 static void ja_pair(primary_rx_t *r,unsigned b)
 {
+    if(dil_selection!=4){ja_alt_pair(r,b);return;}
     unsigned p=r->ja_pos,rule=ja_rule[p];
     r->ja_hash=(r->ja_hash^b)*16777619u;
     if((b&((rule>>2)&3))!=(rule>>4))r->ja_bad=1;

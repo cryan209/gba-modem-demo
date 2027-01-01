@@ -32,6 +32,7 @@ typedef struct {
     uint32_t v8_end;
     unsigned caller_v8,answer_v8,v8_result,mute;
     unsigned info_mask,info_failed;
+    uint32_t info_prefix[4];
     union {probe_rx_t probe;sync_rx_t sync;primary_rx_t primary;pcm_train_rx_t down;}; /* mutually exclusive receive stages */
     probe_result_t probes[4];
     unsigned probe_index,probe_mask,probe_failed;

@@ -47,6 +47,9 @@ typedef struct {
     uint32_t p4_mask,p4_failed,ri_good,bar_good,trn2_good,trn2_bad,mp_frames,mpa_frames,drn,rate_mask,trn2_crc,mp_crc,mpa_crc;
     uint32_t ed_good,ed_bad,data_mask,data_failed,b1_good,b1_bad,data_symbols,data_bits,data_frames,data_bytes,data_bad,data_hash,data_stuffed,data_bit_hash;
     uint32_t ja_frames,ja_bad,ja_hash;
+#ifdef GBA_NEGOTIATE
+    uint32_t ui_page,selected_profile,menu_profile,menu_signal,menu_item,lab_signal,lab_loops,logged_frames,log_events,logged_tx_frames;
+#endif
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -130,7 +133,7 @@ __attribute__((section(".romtext"),noinline)) static void signal_row(unsigned la
 static unsigned lane_stage(const call_lane_t *lane){
     return tones.stage==DONE||lane->index>=lane->count?DONE:lane->m.stage;
 }
-static void signal_update(void)
+__attribute__((section(".romtext"),noinline)) static void signal_update(void)
 {
     unsigned now[2]={lane_stage(&tones.caller),lane_stage(&tones.answer)};
     if(tones.stage==DONE)now[0]=now[1]=STAGES;
@@ -328,11 +331,53 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     rect(226,69,4,6,141);rect(234,69,4,6,142);
     for(unsigned n=0;n<6;n++)rect(194+8*n,77,4,6,143+n);
     rect(226,85,4,6,149);rect(234,85,4,6,150);rect(114,69,4,6,151);
-    text(8,145,"A RESTART B STOP L/R MUTE",2,1);
+    text(8,141,"A DIAL B STOP L/R MUTE",2,1);
+    text(8,151,"START MENU SELECT LOG",2,1);
     text(184,145,"TIMEOUT",124,1);
 #else
     text(8,145,"A RESTART    B STOP",2,1);
 #endif
+}
+#endif
+#ifdef GBA_NEGOTIATE
+/* Original bitmap wordmark: wide lettering over a vertical blue gradient. */
+__attribute__((section(".romtext"),noinline)) static void logo(int x,int y,int w,int h,int sx,int sy,unsigned page)
+{
+    for(int j=0,g=0,err=0;j<h;j++){
+        unsigned c=160+g; volatile uint16_t *v=VRAM+page*0x5000+(y+j)*120+x/2;
+        for(int i=0;i<w/2;i++)v[i]=c|(c<<8);
+        err+=15;if(err>=h-1){err-=h-1;g++;}
+    }
+    const char *name="BAUD MODEM";
+    int xx=x+(w-10*6*sx)/2,yy=y+(h-7*sy)/2;
+    for(;*name;name++,xx+=6*sx){
+        unsigned c=*name-32;
+        for(int i=0;i<5;i++)for(int j=0;j<7;j++)if(font5x7[c][i]&(1u<<j))
+            for(int a=0;a<sx;a++)for(int b=0;b<sy;b++){
+                int px=xx+i*sx+a,py=yy+j*sy+b;
+                volatile uint16_t *v=VRAM+page*0x5000+py*120+px/2;
+                unsigned old=*v;*v=(px&1)?((old&255)|256):((old&0xff00)|1);
+            }
+    }
+}
+__attribute__((section(".romtext"),noinline)) static void intro_logo(void)
+{
+    DISPCNT=0x0404; REG16(0x04000020)=0x100;REG16(0x04000026)=0x100;
+    PAL[0]=RGB(1,3,5);PAL[1]=RGB(25,31,31);
+    for(unsigned i=0;i<16;i++)PAL[160+i]=RGB(1+i/3,4+i,10+i);
+    for(unsigned frame=0;frame<5;frame++){
+        unsigned pg=(frame+1)&1;
+        for(unsigned i=0;i<240*160/2;i++)VRAM[pg*0x5000+i]=0;
+        int h=64-(int)frame*12,y=48-(int)frame*11;
+        int x=frame<2?2:8;
+        logo(x,y,240-2*x,h,3,frame<2?3:frame<4?2:1,pg);
+        /* Show the completed hidden page at VBlank. */
+        for(unsigned hold=0;hold<(frame==0?12u:3u);hold++){
+            while(REG16(0x04000006)>=160){}
+            while(REG16(0x04000006)<160){}
+            DISPCNT=0x0404|(pg<<4);
+        }
+    }
 }
 #endif
 __attribute__((section(".romtext"),noinline)) static void draw(void)
@@ -342,7 +387,11 @@ __attribute__((section(".romtext"),noinline)) static void draw(void)
     PAL[0]=RGB(1,3,5); PAL[1]=RGB(18,31,25); PAL[2]=RGB(13,20,23);
     PAL[3]=RGB(31,23,8);
 #ifdef GBA_DUPLEX
+    #ifdef GBA_NEGOTIATE
+    logo(8,3,224,16,3,1,0);
+    #else
     text(8,4,"BAUD MODEM",1,2);
+    #endif
     #ifdef GBA_NEGOTIATE
     text(8,22,"V.8 INFO PROBE LIVE",3,1);
 #else
@@ -421,11 +470,214 @@ static void reset(void)
     DEBUG.up_symbols=0;DEBUG.up_crc=tones.up_crc;DEBUG.dil_crc=tones.dil_crc;DEBUG.overlap=0;
     status(tones.stage);
 }
+#ifdef GBA_NEGOTIATE
+#include "dil_profiles.h"
+#include "aux_font_rows.h"
+#include "tx_frame_log.h"
+#define UI_COLD __attribute__((section(".romtext"),noinline))
+enum {UI_PANEL,UI_LOG,UI_MENU};
+typedef struct {char text[40];uint8_t ink;} ui_line;
+typedef struct {
+    struct {unsigned kind,code,value;} log[256];
+    ui_line rows[20];
+    unsigned page,head,count,scroll,selected,profile,signal,lab,lab_pos,lab_len;
+    unsigned cursor,lane[2],rx[12],pending,row_ready,render_row,render_part;
+} ui_t;
+static ui_t ui __attribute__((section(".ewram")));
+static const char hexes[] __attribute__((section(".romsymbols")))="0123456789ABCDEF";
+static UI_COLD void line(ui_line *l,const char *s,unsigned ink)
+{
+    unsigned i=0;while(i<40&&*s)l->text[i++]=*s++;
+    while(i<40)l->text[i++]=' ';
+    l->ink=ink;
+}
+static UI_COLD void addhex(ui_line *l,unsigned at,uint32_t value,unsigned digits)
+{
+    for(unsigned n=0;n<digits;n++){l->text[at+digits-n-1]=hexes[value&15];value>>=4;}
+}
+static UI_COLD void event(unsigned kind,unsigned code,uint32_t value)
+{
+    ui.log[ui.head].kind=kind;ui.log[ui.head].code=code;ui.log[ui.head].value=value;
+    ui.head=(ui.head+1)&255;if(ui.count<256)ui.count++;DEBUG.log_events++;
+    if(ui.scroll&&ui.scroll<ui.count)ui.scroll++;
+}
+static UI_COLD void append_tx(unsigned lane,unsigned stage){event(lane,stage,0);}
+static UI_COLD void ui_reset(void)
+{
+    ui.head=ui.count=ui.scroll=0;DEBUG.log_events=DEBUG.logged_frames=DEBUG.logged_tx_frames=0;ui.lab=ui.lab_pos=0;ui.lane[0]=ui.lane[1]=STAGES;
+    for(unsigned i=0;i<12;i++)ui.rx[i]=0;
+    event(3,0,0);
+}
+static UI_COLD unsigned log_scan(void)
+{
+    unsigned l=lane_stage(&tones.caller),r=lane_stage(&tones.answer);
+    if(ui.lab)return 0;
+    if(l!=ui.lane[0]){append_tx(0,l);ui.lane[0]=l;return 1;}
+    if(r!=ui.lane[1]){append_tx(1,r);ui.lane[1]=r;return 1;}
+    /* The source cursor advances only when the actual mapper consumes
+     * those groups. Do not display a queued frame before its final DS0. */
+    unsigned tx=DEBUG.logged_tx_frames;
+    if(tones.data_active&&tones.data.mode&&tx<50&&tx<=ui.rx[9]){
+        unsigned pos=tones.answer.m.flag_pos;
+        if(tones.answer.m.stage==DATA&&tones.answer.m.dframe_pos<6&&pos>=42)pos-=42;
+        if(pos>=tx_frame_end[tx]){event(4,tx,tx_frame_tail[tx]);DEBUG.logged_tx_frames=tx+1;return 1;}
+    }
+    unsigned f[12]={tones.rx_low.ci,tones.rx_low.cm,tones.rx_high.jm,tones.rx_low.cj,
+        tones.info_mask,tones.primary_mask,tones.ja_frames,tones.down_mask,
+        tones.p4_active?tones.p4.mask:0,tones.data_active?tones.data.frames:0,
+        tones.probe_mask,tones.sync_mask};
+    for(unsigned n=0;n<12;n++)if(f[n]!=ui.rx[n]){
+        uint32_t v=f[n];
+        if(n==4){
+            for(unsigned k=0;k<4;k++)if((f[n]&~ui.rx[n])&(1u<<k)){event(2,12+k,tones.info_prefix[k]);ui.rx[n]|=1u<<k;return 1;}
+        }
+        if(n==0)v=tones.rx_low.last_ci;
+        if(n==1||n==2){const uint8_t *a=n==1?tones.rx_low.last_menu:tones.rx_high.last_menu;v=(a[4]<<24)|(a[5]<<16)|(a[6]<<8)|a[7];}
+        if(n==9){v=gba_payload_log[ui.rx[n]&63];f[n]=ui.rx[n]+1;}
+        event(2,n,v);
+        ui.rx[n]=f[n];if(n==9)DEBUG.logged_frames=f[n];return 1;
+    }
+    return 0;
+}
+static const char *const menu_titles[] __attribute__((section(".romsymbols")))={"DIL PROFILE","RUN FULL CALL","SIGNAL TO LOOP","RUN SIGNAL LOOP"};
+static UI_COLD void row_build(unsigned n)
+{
+    ui_line *l=&ui.rows[n];
+    if(ui.page==UI_MENU){
+        if(n==0)line(l,"BAUD MODEM / LAB MENU",1);
+        else if(n==2)line(l,"UP/DOWN ITEM  LEFT/RIGHT CHANGE",2);
+        else if(n==4||n==7||n==10||n==13){
+            unsigned i=n==4?0:n==7?1:n==10?2:3;
+            line(l,menu_titles[i],ui.selected==i?5:1);
+            l->text[28]=ui.selected==i?'<':' ';
+        }else if(n==5)line(l,dil_profiles[ui.profile].name,5);
+        else if(n==8)line(l,"A - APPLY PROFILE AND DIAL",2);
+        else if(n==11)line(l,stage_name[ui.signal],5);
+        else if(n==14)line(l,"A - START / B - STOP",2);
+        else if(n==16)line(l,"LOOPS ARE TX ONLY - NO RX CLAIM",2);
+        else if(n==18)line(l,"START BACK  SELECT LOG",1);
+        else line(l,"",2);
+    }else{
+        if(n==0)line(l,ui.lab?"BAUD MODEM / TX SIGNAL LOOP":"BAUD MODEM / LIVE TX AND RX LOG",1);
+        else if(n==1)line(l,ui.lab?stage_name[ui.signal]:"RX = DEMODULATED  DET = MEASURED",2);
+        else if(n==18)line(l,"UP/DOWN SCROLL  SELECT PANEL",2);
+        else if(n==19)line(l,"START MENU  A DIAL  B STOP",1);
+        else {
+            unsigned available=ui.count>ui.scroll?ui.count-ui.scroll:0;
+            unsigned count=available<16?available:16;
+            if(n-2<count){
+                unsigned at=(ui.head+256-ui.scroll-count+n-2)&255;
+                unsigned kind=ui.log[at].kind,code=ui.log[at].code;
+                if(kind<2){
+                    line(l,kind?"TX R ":"TX L ",kind?5:1);
+                    const char *t=code==DONE?"SILENCE":stage_name[code];
+                    for(unsigned i=5;i<29&&*t;i++)l->text[i]=*t++;
+                }else if(kind==2){
+    static const char *const names[] __attribute__((section(".romsymbols")))={
+        "RX CI BYTE","RX CM LAST 4 BYTES","RX JM LAST 4 BYTES","RX CJ COUNT",
+        "RX INFO CRC-VALID MASK","RX PP/TRN MASK","RX JA REPEATS","RX DOWN TRAIN/DIL MASK",
+        "RX PHASE 4 MASK","RX HDLC LAST PAYLOAD BYTES","DET PROBE MASK","DET SYNC MASK",
+        "RX INFO0A FIRST 4 BYTES","RX INFO0D FIRST 4 BYTES","RX INFO1A FIRST 4 BYTES","RX INFO1D FIRST 4 BYTES"};
+                    line(l,names[code],code==10||code==11?2:5);
+                    addhex(l,30,ui.log[at].value,code==1||code==2||code==9||code>=12?8:4);
+                }else if(kind==4){line(l,"TX HDLC LAST PAYLOAD BYTES",1);addhex(l,30,ui.log[at].value,8);}
+                else line(l,"DET NEW SIMULATED CALL",2);
+            }else line(l,"",2);
+        }
+    }
+}
+/* Page 1 is independent of the live panel. Draw five characters per slice,
+ * never redraw the whole screen inside an audio deadline. */
+static UI_COLD void aux_step(void)
+{
+    if(!ui.page)return;
+    unsigned row=ui.render_row,part=ui.render_part,yy=row&7;
+    if(!part&&!yy&&!ui.row_ready){row_build(row>>3);ui.row_ready=1;return;}
+    const ui_line *l=&ui.rows[row>>3];
+    volatile uint16_t *v=VRAM+0x5000+row*120+part*15;
+    for(unsigned j=0;j<5;j++){
+        unsigned c=(unsigned char)l->text[part*5+j];
+        if(c<32||c>90)c=32;
+        unsigned bits=aux_font_rows[(c-32)*8+yy],ink=l->ink;
+        *v++=((bits&1)?ink:0)|((bits&2)?ink<<8:0);
+        *v++=((bits&4)?ink:0)|((bits&8)?ink<<8:0);
+        *v++=(bits&16)?ink:0;
+    }
+    if(++ui.render_part==8){ui.render_part=0;if(++ui.render_row==160)ui.render_row=0;if(!(ui.render_row&7))ui.row_ready=0;}
+}
+static UI_COLD void ui_show(unsigned page)
+{
+    ui.page=page;ui.cursor=ui.row_ready=ui.render_row=ui.render_part=0;DISPCNT=0x0404|(page?0x10:0);
+    DEBUG.ui_page=page;
+}
+static UI_COLD void lab_begin(void)
+{
+    reset();ui_reset();ui.lab=1;ui.lab_pos=0;tones.stage=ui.signal;
+    tones_reset(&tones.caller.m);tones_enter(&tones.caller.m,ui.signal);
+    ui.lab_len=stage_samples[ui.signal];
+    const dil_profile_t *p=&dil_profiles[dil_selection];
+    if(ui.signal==DIL)ui.lab_len=(p->samples*128+124)/125;
+    if(ui.signal==UP_JA)ui.lab_len=(p->ja_n*2*RATE+3199)/3200;
+    DEBUG.lab_signal=ui.signal;DEBUG.lab_loops=0;
+    append_tx(0,ui.signal);ui_show(UI_LOG);
+}
+static UI_COLD void lab_sample(int8_t *l,int8_t *r)
+{
+    if(ui.lab_pos==ui.lab_len){
+        tones_reset(&tones.caller.m);tones_enter(&tones.caller.m,ui.signal);
+        ui.lab_pos=0;DEBUG.lab_loops++;
+    }
+    int8_t x=tones_render(&tones.caller.m);
+    *l=x;*r=x;ui.lab_pos++;
+}
+static UI_COLD void ui_keys(unsigned edge)
+{
+    if(edge&8){ui_show(ui.page==UI_MENU?UI_PANEL:UI_MENU);return;}
+    if(edge&4){ui_show(ui.page==UI_LOG?UI_PANEL:UI_LOG);return;}
+    if(ui.page==UI_MENU){
+        if(edge&64)ui.selected=(ui.selected+3)&3;
+        if(edge&128)ui.selected=(ui.selected+1)&3;
+        if(edge&48){
+            int d=edge&16?1:-1;
+            if(ui.selected==0)ui.profile=(ui.profile+5+d)%5;
+            if(ui.selected==2){
+                int n=(int)ui.signal+d;if(n<0)n=DONE-1;if(n>=DONE)n=0;ui.signal=n;
+                while(!stage_samples[ui.signal]){n=(int)ui.signal+d;if(n<0)n=DONE-1;if(n>=DONE)n=0;ui.signal=n;}
+            }
+        }
+        if(edge&2)ui_show(UI_PANEL);
+        if(edge&1){
+            dil_selection=ui.profile;DEBUG.selected_profile=dil_selection;
+            if(ui.selected==2||ui.selected==3)lab_begin();
+            else {reset();ui_reset();ui_show(UI_PANEL);}
+        }
+        ui.cursor=ui.row_ready=ui.render_row=ui.render_part=0;DEBUG.menu_profile=ui.profile;DEBUG.menu_signal=ui.signal;DEBUG.menu_item=ui.selected;return;
+    }
+    if(ui.page==UI_LOG){
+        if((edge&64)&&ui.scroll+1<ui.count)ui.scroll++;
+        if((edge&128)&&ui.scroll)ui.scroll--;
+        if(edge&192)ui.cursor=ui.row_ready=ui.render_row=ui.render_part=0;
+    }
+    if(edge&1){reset();ui_reset();}
+    if(edge&2){ui.lab=0;tones.stage=DONE;status(DONE);}
+}
+#endif
+
 void gba_main(void)
 {
     IME=0; TM0C=0; TM1C=0; TM2C=0;
-    DEBUG.magic=UINT32_C(0x42415544); DEBUG.repeats=0;
+    DEBUG.magic=0; DEBUG.repeats=0;
+    #ifdef GBA_NEGOTIATE
+    intro_logo();
+    ui.page=ui.cursor=ui.selected=ui.render_row=ui.render_part=ui.row_ready=0;ui.profile=4;ui.signal=DIL;
+    DEBUG.ui_page=0;DEBUG.selected_profile=DEBUG.menu_profile=4;DEBUG.menu_signal=DIL;
+    for(unsigned i=0;i<240*160/2;i++)VRAM[0x5000+i]=0;
+#endif
     draw(); reset();
+#ifdef GBA_NEGOTIATE
+    ui_reset();
+#endif
+    DEBUG.magic=UINT32_C(0x42415544);
     SOUND_X=0x80; SOUND_BIAS=0x200;
     /* Direct Sound A, both speakers, full volume, timer 0, FIFO reset. */
 #ifdef GBA_DUPLEX
@@ -456,6 +708,9 @@ void gba_main(void)
         for(unsigned k=0;k<4;k++) {
             int8_t x=0,y=0;
             if(tones.stage!=DONE) {
+                #ifdef GBA_NEGOTIATE
+                if(ui.lab)lab_sample(&x,&y);else
+#endif
                 demo_next(&tones,&x,&y);
 
                 crc=(crc^(uint8_t)x)*UINT32_C(16777619);
@@ -488,15 +743,24 @@ void gba_main(void)
         DEBUG.source_symbols=tones.source_symbols; DEBUG.source_crc=tones.source_crc;
         DEBUG.up_symbols=tones.up_symbols;DEBUG.up_crc=tones.up_crc;DEBUG.dil_crc=tones.dil_crc;
         if(tones.stage!=DEBUG.stage) status(tones.stage);
+        #ifdef GBA_NEGOTIATE
+        unsigned keys=(~KEYINPUT)&255;
+#else
         unsigned keys=(~KEYINPUT)&3;
+#endif
 #ifdef GBA_NEGOTIATE
         /* Hold L/R to mute only the corresponding receiver, not speaker
          * audio. Useful for demonstrating closed-loop failure. */
         unsigned held=(~KEYINPUT)&0x300;
         tones.mute=((held>>9)&1)|((held>>7)&2);
 #endif
+#ifdef GBA_NEGOTIATE
+        unsigned edge=keys&~previous_keys;
+        if(edge)ui_keys(edge);
+#else
         if((keys&1) && !(previous_keys&1)) reset();
         if((keys&2) && !(previous_keys&2)) { tones.stage=DONE; status(DONE); }
+#endif
         previous_keys=keys;
         /* Refresh 32 times/sec, and defer palette writes when the audio
          * block is already expensive. 2048 CPU cycles is a safe UI reserve. */
@@ -511,13 +775,21 @@ void gba_main(void)
             panel_pending=2;receiver_pending=1;
         }
         #ifdef GBA_NEGOTIATE
-        if(panel_pending&&(uint16_t)(TM2D-began)<6400){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
+        if(panel_pending&&(uint16_t)(TM2D-began)<6300){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
 #else
         if(panel_pending&&(uint16_t)(TM2D-began)<6144){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
 #endif
         else if(receiver_pending&&(uint16_t)(TM2D-began)<5500){
             receiver_panel_update();receiver_pending=0;
-        }else if((uint16_t)(TM2D-began)<7000)signal_update();
+#ifdef GBA_NEGOTIATE
+            ui.pending=1;
+#endif
+        }
+#ifdef GBA_NEGOTIATE
+        else if(ui.pending&&(uint16_t)(TM2D-began)<4200){ui.pending=log_scan();}
+        else if(ui.page&&(uint16_t)(TM2D-began)<2300)aux_step();
+#endif
+        else if((uint16_t)(TM2D-began)<6200)signal_update();
 #endif
         uint32_t elapsed=(uint16_t)(TM2D-began);
 #ifdef GBA_DUPLEX

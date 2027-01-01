@@ -9,7 +9,11 @@ typedef struct {
     uint32_t scrambler,bit_hash,byte_hash,working_hash;
     unsigned raw,raw_count,sync,ones,byte,bit_count,crc,frame_bytes,tail0,tail1;
     unsigned flags,frames,bad_frames,bytes,stuffed,decoded_bits;
+    uint32_t recent,valid_recent;
 } data_rx_t;
+#ifdef GBA_NEGOTIATE
+extern uint32_t gba_payload_log[64];
+#endif
 void data_rx_init(data_rx_t *r);
 void data_rx_enter(data_rx_t *r);
 void data_rx_push(data_rx_t *r,int sample);
