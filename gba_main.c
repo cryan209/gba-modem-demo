@@ -233,7 +233,7 @@ static void receiver_panel_update(void)
     DEBUG.primary_mask=tones.primary_mask; DEBUG.primary_failed=tones.primary_failed;
     DEBUG.pp_good=tones.pp_good; DEBUG.pp_bad=tones.pp_bad; DEBUG.trn_good=tones.trn_good; DEBUG.trn_bad=tones.trn_bad;
     DEBUG.pp_crc=tones.pp_crc;DEBUG.trn_crc=tones.trn_crc;
-    DEBUG.ja_frames=tones.ja_frames;DEBUG.ja_bad=tones.ja_bad;DEBUG.ja_hash=tones.ja_hash;PAL[151]=tones.ja_frames==3?LIT_L:DIM;
+    DEBUG.ja_frames=tones.ja_frames;DEBUG.ja_bad=tones.ja_bad;DEBUG.ja_hash=tones.ja_hash;PAL[151]=tones.ja_frames?LIT_L:DIM;
     PAL[137]=(tones.primary_mask&1)?LIT_L:DIM;PAL[138]=(tones.primary_mask&2)?LIT_L:DIM;
     DEBUG.down_mask=tones.down_mask;DEBUG.down_failed=tones.down_failed;
     if(tones.down_mask||tones.down_failed){
@@ -617,7 +617,10 @@ static UI_COLD void lab_begin(void)
     ui.lab_len=stage_samples[ui.signal];
     const dil_profile_t *p=&dil_profiles[dil_selection];
     if(ui.signal==DIL)ui.lab_len=(p->samples*128+124)/125;
-    if(ui.signal==UP_JA)ui.lab_len=(p->ja_n*2*RATE+3199)/3200;
+    if(ui.signal==UP_JA)ui.lab_len=(p->ja_n*p->ja_reps/2*RATE+3199)/3200;
+    if(ui.signal==UP_TRN)ui.lab_len=(p->up_trn*RATE+3199)/3200;
+    if(ui.signal==TRN1D)ui.lab_len=(p->trn1*128+124)/125;
+    if(ui.signal==JD)ui.lab_len=(p->jd_reps*72*128+124)/125;
     DEBUG.lab_signal=ui.signal;DEBUG.lab_loops=0;
     append_tx(0,ui.signal);ui_show(UI_LOG);
 }
@@ -775,18 +778,21 @@ void gba_main(void)
             panel_pending=2;receiver_pending=1;
         }
         #ifdef GBA_NEGOTIATE
-        if(panel_pending&&(uint16_t)(TM2D-began)<6300){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
+        /* The brief Sd/Sd-bar overlap shares the primary TX and sync RX
+         * budget. Leave the panel/log pending until that boundary passes. */
+        if(tones.stage==SD||tones.stage==SD_BAR){}
+        else if(panel_pending&&(uint16_t)(TM2D-began)<6100){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
 #else
         if(panel_pending&&(uint16_t)(TM2D-began)<6144){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
 #endif
-        else if(receiver_pending&&(uint16_t)(TM2D-began)<5500){
+        else if(receiver_pending&&(uint16_t)(TM2D-began)<5200){
             receiver_panel_update();receiver_pending=0;
 #ifdef GBA_NEGOTIATE
             ui.pending=1;
 #endif
         }
 #ifdef GBA_NEGOTIATE
-        else if(ui.pending&&(uint16_t)(TM2D-began)<4200){ui.pending=log_scan();}
+        else if(ui.pending&&(uint16_t)(TM2D-began)<3800){ui.pending=log_scan();}
         else if(ui.page&&(uint16_t)(TM2D-began)<2300)aux_step();
 #endif
         else if((uint16_t)(TM2D-began)<6200)signal_update();

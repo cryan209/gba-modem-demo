@@ -2,6 +2,7 @@
  * at the source. Check that each missing V.8 message actually blocks its
  * downstream state transition, then delay CI to shift the whole call. */
 #include "demo.h"
+#include "dil_profiles.h"
 #include <stdio.h>
 #include <assert.h>
 static void run(demo_t *s,unsigned fault)
@@ -122,5 +123,15 @@ int main(void)
     run(&s,33);
     if(s.primary_failed!=3||!s.ja_bad||s.ja_frames||s.sync_mask!=3)return 11;
     puts("Missing Ja: actual primary receiver blocks Sd and DIL PASS");
+    dil_selection=3;
+    run(&s,0);
+    assert(s.ja_frames==1&&!s.ja_bad&&s.down.trn_good==30000&&s.down.frames==13);
+    assert(s.dil.good==197&&!s.dil.bad&&s.dil.symbols==13002&&s.dil_crc==0x7afa4c07u);
+    assert(s.data_mask==3&&s.data.bytes==12800&&s.data.byte_hash==0x42452ac5u);
+    puts("Recovered Courier: exact DIL DS0 CRC, 197 measured segments, 12800 data bytes");
+    run(&s,33);assert(s.primary_failed==3&&s.ja_bad&&!s.ja_frames&&s.sync_mask==3);
+    run(&s,24);assert(s.down_failed==4&&s.down_mask==7&&s.dil.bad&&!s.p4_active&&!s.data_active);
+    puts("Recovered Courier: muted Ja and DIL each block progression PASS");
+    dil_selection=4;
     return 0;
 }

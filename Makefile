@@ -26,7 +26,7 @@ INFO_OBJ = $(if $(filter 1,$(NEGOTIATE)),$(BUILD)/info_rx.o $(BUILD)/probe_rx.o 
 INFO_SRC = $(if $(filter 1,$(NEGOTIATE)),info_rx.c probe_rx.c sync_rx.c primary_rx.c pcm_train_rx.c dil_rx.c phase4_rx.c data_rx.c,)
 DUPLEX_OBJ = $(if $(filter 1,$(DUPLEX)),$(BUILD)/duplex_call.o $(BUILD)/v21_rx.o $(INFO_OBJ),)
 DUPLEX_SRC = $(if $(filter 1,$(DUPLEX)),duplex_call.c v21_rx.c $(INFO_SRC),)
-FIXTURES = dil_profiles.h dil_profiles.inc protocol_fixture.h $(wildcard protocol_fixture_*.h) data_payload.h
+FIXTURES = courier_dil_gain.h dil_profiles.h dil_profiles.inc protocol_fixture.h $(wildcard protocol_fixture_*.h) data_payload.h
 CFLAGS_ARM = $(DEMO_FLAGS) --target=arm-none-eabi -mcpu=arm7tdmi -marm -O2 -ffreestanding -fno-builtin -fno-stack-protector -Wall -Wextra $(if $(filter 1,$(NEGOTIATE)),-ffunction-sections -fdata-sections,)
 .PHONY: all clean
 all: $(BUILD)/baud-modem.gba
@@ -38,7 +38,7 @@ $(BUILD)/modem_tones.o: modem_tones.c modem_tones.h sine256.h $(FIXTURES) rrc_ta
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/duplex_call.o: duplex_call.c duplex_call.h modem_tones.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h $(FIXTURES) | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
-dil_profiles.inc: gen_dil_profiles.py $(wildcard protocol_fixture_*.h)
+dil_profiles.inc: gen_dil_profiles.py courier_dil_gain.h $(wildcard protocol_fixture_*.h)
 	python3 gen_dil_profiles.py
 primary_rx_tables.h: gen_primary_rx.py
 	python3 gen_primary_rx.py

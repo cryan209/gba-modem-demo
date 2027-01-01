@@ -70,10 +70,10 @@ on ARM7. The upstream continuous V.34 mapper remains unported.
 ## Profiles
 
 The full-call ROM now lets you select all five profiles in the menu:
-V90MODEM (default Ja), SmartLink ADI, Conexant CX93001, Courier Style and
+V90MODEM (default Ja), SmartLink ADI, Conexant CX93001, Courier V.Everything and
 V90 Full Duplex (the original measurement profile). Each full call uses
 the selected descriptor in its actual Ja transmitter, verifies three
-received repetitions, and measures the actual DIL samples. The original
+received repetitions (one for the Courier profile, matching the captured late Ja), and measures the actual DIL samples. The original
 measurement descriptor uses the independent Ja CRC parser; the four
 other known profiles currently require an exact decoded match to their
 prevalidated CRC-bearing descriptor rather than arbitrary Ja negotiation.
@@ -93,14 +93,36 @@ all synthesized on the GBA rather than replayed:
 | 0 (default) | v90modem default Ja, 125 segments | 0.750 s |
 | 1 | SmartLink ADI, native captured descriptor | 2.0175 s |
 | 2 | Conexant CX93001, CRC-valid recovered descriptor | 1.88325 s |
-| 3 | Courier-style, reconstructed from Eicon observations | 0.990 s |
+| 3 | Physical USR Courier V.Everything CRC-valid Ja, 197 segments | 1.62525 s |
 
-The Courier-style ROM uses the independently observed Eicon 30,000T
-(3.75 s) TRN1d duration. This is a modeled Courier-style DIL, **not** an
-exact recovered Courier descriptor. Ja is generated from the same descriptor
-as its requested DIL; two full repetitions are rendered. The native
-generator also checks that re-encoding the descriptors preserves the entire
-DIL cycle byte-for-byte.
+The former Courier-style approximation has been replaced by the real
+CRC-valid Table 12 descriptor. Two independent physical USR Courier
+captures (July and August 2026, 3200 baud low carrier) contain identical
+2060-bit repeating Ja frames, including the canonical 2058-bit descriptor
+(CRC `88fd`) and two extra zero fill bits. The synthesizer uses the
+canonical frame. H=10, REF=0, LSP=LTP=66, N=197; a cycle is 13002 DS0s.
+
+The same request also matches **two successful Eicon Diva / Courier calls**:
+a 0.2500076 gain (−12.04 dB), correlation 0.999858 before quantization,
+then the measured signed µ-law quantizer reproduces all 13,002 actual
+codewords in each capture exactly. The GBA generates them from the
+requested Ucodes, SP/TP and a 256-entry gain/quantizer map, not a recording.
+The profile's INFO1a selects U_INFO=48, Sd/Sbar use U64, and 30,000 TRN1d
+symbols (3.75 s) match both captured Eicon streams exactly. The main ROM
+uses a nominal 2.22 s upstream TRN based on the physical Courier Ja onset,
+two Ja transmit periods (one must decode before Sd), and 13 Jd repetitions
+to approximate the connected Eicon's observed ~118 ms Jd window. Rx gain
+normalizes the quieter digital training samples; DIL measurement incorporates
+the quantizer model. The standalone mono ROM retains the native encoder's
+2048-symbol upstream TRN. Phase 4 and upstream data remain the shared
+fixture, not a complete original Courier firmware emulation.
+
+To independently reproduce the recovered descriptor and DS0 transfer
+function:
+```sh
+python3 recover_courier_ja.py ../v90modem/reference-data/artifacts/courier-ja-3200low/streams
+python3 recover_courier_dil_gain.py ../v90modem/reference-data/artifacts/eicon-digital-downstream
+```
 
 A fifth ROM, `BIS=1`, demonstrates V.8bis separately: 400 ms initial
 silence, MRe (1375+2002 Hz then 650 Hz at reduced level), ESr (1529+2225 Hz),
@@ -134,7 +156,9 @@ compares generated sample CRCs with native execution. It captures the
 decodes V.21/INFO messages and measures ANSam and both probe spectra.
 
 The checked-in `protocol_fixture_*.h` files contain only bit messages, DIL descriptors, coordinates and reference checksums, not PCM. Regenerate it in the [v90modem source checkout](https://github.com/cryan209/v90modem/tree/1f2fabc9096db1c28fbded6d5a21274010492cee) (not here)
-using `make gba_protocol_fixture` from the v90modem root; copy the updated
+by copying this repository's `gen_protocol.c`, `courier_ja_capture.h` and
+`courier_dil_gain.h` to the native checkout's `port/gba-tone-demo/`, then running
+`make gba_protocol_fixture` from the v90modem root. Copy the updated
 `port/gba-tone-demo/protocol_fixture_*.h` files into this repository.
 `gen_protocol.c` is the reference generator from that checkout; it depends
 on the native engine and is not part of the standalone ROM build. This compares the chosen scripted signal
@@ -158,7 +182,7 @@ with 4 KiB reserved for stack; a few diagnostic words occupy EWRAM.
 | v90modem | 143080 | 39462 | 7720 | 0.996 |
 | SmartLink ADI | 154119 | 49602 | 7976 | 0.996 |
 | Conexant CX93001 | 152845 | 48528 | 7908 | 0.999 |
-| Courier style | 166136 | 63378 | 7160 | 0.989 |
+| Courier V.Everything | 173288 | 67092 | 8468 | 1.000 |
 | V.8bis | 21546 | n/a | n/a | n/a |
 
 All profiles pass host/ARM sample CRC agreement, exact native source

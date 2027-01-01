@@ -10,6 +10,9 @@
 #pragma clang section rodata=".romsymbols"
 #endif
 #include "protocol_fixture.h"
+#if defined(GBA_NEGOTIATE) || GBA_PROFILE==3
+#include "courier_dil_gain.h"
+#endif
 #ifdef GBA_NEGOTIATE
 #include "data_payload.h"
 #include "dil_profiles.h"
@@ -257,7 +260,8 @@ static uint8_t dil_alt_code(modem_tones_t *s)
                 if(++s->msg_pos==p->train_n)s->msg_pos=0;
             }
     if(++s->pcm_slot==6)s->pcm_slot=0;
-    return (uint8_t)((127-u)|(positive?128:0));
+    unsigned code=(127-u)|(positive?128:0);
+    return dil_selection==3?courier_dil_gain[code]:code;
 }
 #endif
 static uint8_t digital_code(modem_tones_t *s)
@@ -266,9 +270,31 @@ static uint8_t digital_code(modem_tones_t *s)
     switch(s->stage) {
     case SD:case SD_BAR:
         u=(s->pcm_slot==1||s->pcm_slot==4)?0:96;
-        positive=(s->pcm_slot<3)^(s->stage==SD_BAR);break;
-    case TRN1D:positive=gpc(s,1);s->sign=positive;break;
+#ifdef GBA_NEGOTIATE
+        if(dil_selection==3&&u)u=64;
+#elif GBA_PROFILE==3
+        if(u)u=64;
+#endif
+        positive=(s->pcm_slot<3)^(s->stage==SD_BAR);
+#ifdef GBA_NEGOTIATE
+        if(dil_selection==3&&!u)positive=1;
+#elif GBA_PROFILE==3
+        if(!u)positive=1;
+#endif
+        break;
+    case TRN1D:
+#ifdef GBA_NEGOTIATE
+        if(dil_selection==3)u=48;
+#elif GBA_PROFILE==3
+        u=48;
+#endif
+        positive=gpc(s,1);s->sign=positive;break;
     case JD:case JD_PRIME: {
+#ifdef GBA_NEGOTIATE
+        if(dil_selection==3)u=48;
+#elif GBA_PROFILE==3
+        u=48;
+#endif
         unsigned bit=s->stage==JD?JD_BITS[s->msg_pos]:0;
         if(++s->msg_pos==JD_BITS_N)s->msg_pos=0;
         s->sign^=gpc(s,bit);positive=s->sign;break;
@@ -295,7 +321,11 @@ static uint8_t digital_code(modem_tones_t *s)
         return s->dframe[s->dframe_pos++];
     }
     if(++s->pcm_slot==6)s->pcm_slot=0;
-    return (uint8_t)((127-u)|(positive?128:0));
+    unsigned code=(127-u)|(positive?128:0);
+#if GBA_PROFILE==3
+    if(s->stage==DIL)code=courier_dil_gain[code];
+#endif
+    return (uint8_t)code;
 }
 /* Digital L1/L2: generate the same probe at the actual DS0 clock,
  * compand to G.711 mu-law and convert back for the local speaker.
@@ -364,7 +394,13 @@ static void info_symbol(modem_tones_t *s,int16_t *re,int16_t *im)
     switch(s->stage){
     case INFO_A0:bits=INFO0A;len=INFO0A_N;break;
     case INFO_D0:bits=INFO0D;len=INFO0D_N;break;
-    case INFO_A1:bits=INFO1A;len=INFO1A_N;break;
+    case INFO_A1:
+#ifdef GBA_NEGOTIATE
+        bits=dil_profiles[dil_selection].info1a;
+#else
+        bits=INFO1A;
+#endif
+        len=INFO1A_N;break;
     default:bits=INFO1D;len=INFO1D_N;break;
     }
     *im=0;

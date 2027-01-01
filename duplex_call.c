@@ -40,14 +40,21 @@ static void schedule_phase2(duplex_call_t *s,uint32_t t)
      * during the tail of Ja, which stops as Sd-bar arrives. */
     t=a_end+MS(100);
     a_end=A(UP_S,t);a_end=A(UP_SBAR,a_end);a_end=A(UP_PP,a_end);
-    a_end=A(UP_TRN,a_end);
-#ifdef GBA_NEGOTIATE
-    a_end=add(a,UP_JA,a_end,(dil_profiles[dil_selection].ja_n*2*RATE+3199)/3200);
+    #ifdef GBA_NEGOTIATE
+    const dil_profile_t *profile=&dil_profiles[dil_selection];
+    a_end=add(a,UP_TRN,a_end,(profile->up_trn*RATE+3199)/3200);
+    a_end=add(a,UP_JA,a_end,(profile->ja_n*profile->ja_reps/2*RATE+3199)/3200);
 #else
-    a_end=A(UP_JA,a_end);
+    a_end=A(UP_TRN,a_end);a_end=A(UP_JA,a_end);
 #endif
     d_end=D(SD,a_end-stage_samples[SD]-stage_samples[SD_BAR]);
-    d_end=D(SD_BAR,d_end);d_end=D(TRN1D,d_end);d_end=D(JD,d_end);
+    d_end=D(SD_BAR,d_end);
+#ifdef GBA_NEGOTIATE
+    d_end=add(d,TRN1D,d_end,(profile->trn1*128+124)/125);
+    d_end=add(d,JD,d_end,(profile->jd_reps*72*128+124)/125);
+#else
+    d_end=D(TRN1D,d_end);d_end=D(JD,d_end);
+#endif
     a_end=A(UP_S2,d_end-stage_samples[UP_S2]);
     d_end=D(JD_PRIME,d_end);
     a_end=A(UP_SBAR2,d_end);
@@ -220,7 +227,7 @@ static void receive_sync(duplex_call_t *s,int8_t left,int8_t right)
     const call_event_t *e=lane?&s->answer.e[7]:&s->caller.e[10];
     if(t<e->start)return;
     if(t==e->start)sync_rx_init(&s->sync,lane,e->end-e->start,e[1].end-e[1].start);
-    sync_rx_push(&s->sync,(s->mute&(1u<<lane))?0:(lane?right:left));
+    sync_rx_push(&s->sync,(s->mute&(1u<<lane))?0:(lane?(dil_selection==3?right*4:right):left));
     if(s->sync.s)s->sync_mask|=1u<<(lane*2);
     if(s->sync.bar)s->sync_mask|=2u<<(lane*2);
     if(t+1==e->end&&!s->sync.s){
@@ -248,7 +255,7 @@ static void receive_primary(duplex_call_t *s,int8_t left)
             else s->primary_failed=1;
         }else{
             s->trn_good=s->primary.trn_good;s->trn_bad=s->primary.trn_bad;s->trn_crc=s->primary.trn_crc;
-            if(s->trn_good>=3950&&!s->trn_bad)s->primary_mask|=2;
+            if(s->trn_good>=dil_profiles[dil_selection].up_trn*2-146&&!s->trn_bad)s->primary_mask|=2;
             else s->primary_failed=2;
         }
         if(s->primary_failed){s->end=s->t;s->stage=DONE;}
@@ -270,11 +277,11 @@ static void receive_ja(duplex_call_t *s,int8_t left)
     else{
         primary_rx_push(&s->primary,(s->mute&1)?0:left);
         if(s->primary.trn_bad||s->primary.ja_bad)s->ja_bad=1;
-        if(s->primary.ja_frames==3){
+        if(s->primary.ja_frames==dil_profiles[dil_selection].ja_accept){
             s->ja_hash=s->primary.ja_first_hash;
             /* Digital side currently implements this measurement
              * descriptor only; reject a different valid request. */
-            if(dil_selection!=4||s->ja_hash==0x52c3be50u)s->ja_frames=3;
+            if(dil_selection!=4||s->ja_hash==0x52c3be50u)s->ja_frames=s->primary.ja_frames;
             else s->ja_bad=1;
         }
     }
@@ -292,10 +299,10 @@ static void receive_down(duplex_call_t *s,int8_t right)
     const call_event_t *e=&s->answer.e[9+n];
     if(t<e->start)return;
     if(t==e->start){if(!n)pcm_train_init(&s->down);else pcm_train_enter(&s->down,n);}
-    pcm_train_push(&s->down,(s->mute&2)?0:right);
+    pcm_train_push(&s->down,(s->mute&2)?0:(dil_selection==3?right*4:right));
     if(t==e->start){
-        if(n==1&&(s->down.trn_good!=TRN1_SAMPLES||s->down.trn_bad))s->down_failed=1;
-        if(n==2&&(s->down.frames!=JD_REPS||s->down.frame_bad))s->down_failed=2;
+        if(n==1&&(s->down.trn_good!=dil_profiles[dil_selection].trn1||s->down.trn_bad))s->down_failed=1;
+        if(n==2&&(s->down.frames!=dil_profiles[dil_selection].jd_reps||s->down.frame_bad))s->down_failed=2;
         if(n==3){
             if(s->down.prime_good!=12||s->down.prime_bad)s->down_failed=3;
             else{s->down_mask|=4;s->down_index=4;}
@@ -303,10 +310,10 @@ static void receive_down(duplex_call_t *s,int8_t right)
     }
     if(t+1==e->end&&n<3){
         if(!n){
-            if(s->down.trn_good==TRN1_SAMPLES-1&&!s->down.trn_bad)s->down_mask|=1;
+            if(s->down.trn_good==dil_profiles[dil_selection].trn1-1&&!s->down.trn_bad)s->down_mask|=1;
             else s->down_failed=1;
         }else if(n==1){
-            if(s->down.frames==JD_REPS-1&&s->down.frame_pos==71&&pcm_train_partial_ok(&s->down))s->down_mask|=2;
+            if(s->down.frames==dil_profiles[dil_selection].jd_reps-1&&s->down.frame_pos==71&&pcm_train_partial_ok(&s->down))s->down_mask|=2;
             else s->down_failed=2;
         }else if(s->down.prime_good!=11||s->down.prime_bad)s->down_failed=3;
         if(!s->down_failed)s->down_index++;
@@ -437,9 +444,9 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
             }else{
                 if(s->info_mask!=15)receive_info(s,*left,*right);
                 if(!s->info_failed&&s->probe_index<4&&s->t>s->caller.e[7].start)receive_probe(s,*left,*right);
-                if(s->info_mask==15&&s->probe_index==4&&s->sync_index<2&&(s->sync_index==0||s->ja_frames==3)&&s->t>(s->sync_index?s->answer.e[7].start:s->caller.e[10].start))receive_sync(s,*left,*right);
+                if(s->info_mask==15&&s->probe_index==4&&s->sync_index<2&&(s->sync_index==0||s->ja_frames!=0)&&s->t>(s->sync_index?s->answer.e[7].start:s->caller.e[10].start))receive_sync(s,*left,*right);
                 if(!s->sync_failed&&s->sync_index==1&&s->primary_mask!=3&&s->t>s->caller.e[12].start)receive_primary(s,*left);
-                if(!s->primary_failed&&s->sync_index==1&&s->primary_mask==3&&s->ja_frames!=3&&s->t>s->caller.e[14].start)receive_ja(s,*left);
+                if(!s->primary_failed&&s->sync_index==1&&s->primary_mask==3&&s->ja_frames==0&&s->t>s->caller.e[14].start)receive_ja(s,*left);
             }
         }
 #else

@@ -173,15 +173,21 @@ def array(name):
 def up(n):
     return (n*8192+3199)//3200
 extra=[up(128),up(16),up(288),up(2048),up(define("JA_REPS")*define("JA_BITS_N")//2),
-       pcm(384),pcm(48),pcm(define("TRN1_SAMPLES")),pcm(32*72),up(128),pcm(12),up(16)]
+       pcm(384),pcm(48),pcm(define("TRN1_SAMPLES")),pcm(define("JD_REPS")*72),up(128),pcm(12),up(16)]
 dil_start=offset[-1]+4*sum(extra)
 h,ref,sp,tp,train=(array(n) for n in ("DIL_H","DIL_REF","DIL_SP","DIL_TP","DIL_TRAIN"))
 ds=[]
+if profile==3:
+    g=open("courier_dil_gain.h").read()
+    gain=[int(x) for x in re.findall(r"\d+",re.search(r"courier_dil_gain\[256\].*?=\{([^}]+)",g,re.S)[1])]
 for u in train:
     for j in range((h[u>>4]+1)*6):
         v=u if tp[j%len(tp)] else ref[u>>4]
+        positive=sp[j%len(sp)]
+        if profile==3:
+            code=gain[(127-v)|(positive<<7)];v=127-(code&127);positive=code>>7
         linear=(((v&15)*8+132)<<(v>>4))-132
-        ds.append(linear if sp[j%len(sp)] else -linear)
+        ds.append(linear if positive else -linear)
 ds=(ds*((define("DIL_SAMPLES")+len(ds)-1)//len(ds)))[:define("DIL_SAMPLES")]
 z=[0,0]+ds
 filtered=[(z[i+2]+6*z[i+1]+z[i])>>3 for i in range(len(ds))]

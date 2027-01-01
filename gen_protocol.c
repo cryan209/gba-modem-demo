@@ -9,6 +9,8 @@
 #include "spandsp/private/v34.h"
 #include <assert.h>
 #include "../../v90_dil_presets.h"
+#include "courier_ja_capture.h"
+#include "courier_dil_gain.h"
 #include "../../v8bis_fsm.h"
 #include "../../v8bis_msg.h"
 
@@ -119,25 +121,26 @@ int main(int argc,char **argv) {
      * production bit encoders. No samples or codeword arrays are embedded. */
     uint8_t b[1024],mp[V90_MP_MAX_BITS],jd[72],cpbits[VPCM_CP_MAX_BITS];
     int n;
+    unsigned profile=argc>1?(unsigned)atoi(argv[1]):0;
+    unsigned u_info=profile==3?48:80;
     v90_state_t *s=v90_init_data_pump(V90_LAW_ULAW);
     assert(s);
     v90_info0a_t i0;v90_info1a_t i1;
     v90_info0a_init(&i0);v90_info1a_init(&i1);
-    i1.u_info=80;i1.upstream_symbol_rate_code=4;i1.downstream_rate_code=6;
+    i1.u_info=u_info;i1.upstream_symbol_rate_code=4;i1.downstream_rate_code=6;
     puts("/* Generated protocol message bits and coefficients from production encoders. No audio. */");
     assert(v90_build_info0a_bits(b,sizeof b,&i0));emit_bits("INFO0A",b,V90_INFO0A_BITS,true);
     info_d(b,62,false);emit_bits("INFO0D",b,62,true);
     assert(v90_build_info1a_bits(b,sizeof b,&i1));emit_bits("INFO1A",b,V90_INFO1A_BITS,true);
     info_d(b,109,true);emit_bits("INFO1D",b,109,true);
-    unsigned profile=argc>1?(unsigned)atoi(argv[1]):0;
     v90_dil_desc_t dil={0};
     if(profile==0)assert(v90_dil_preset_load(V90_DIL_PRESET_DEFAULT_JA,&dil));
     else if(profile==1)assert(v90_dil_load_smartlink_adi(&dil));
     else if(profile==2)assert(v90_dil_load_cx93001(&dil));
-    else if(profile==3)assert(v90_dil_preset_load(V90_DIL_PRESET_COURIER_STYLE,&dil));
+    else if(profile==3)assert(v90_parse_dil_descriptor(&dil,courier_ja_capture,COURIER_JA_WIRE_BITS));
     else if(profile==4)assert(v90_dil_preset_load(V90_DIL_PRESET_MEASUREMENT,&dil));
     else return 2;
-    const char *names[]={"V90MODEM","SMARTLINK ADI","CONEXANT CX93001","COURIER STYLE","V90 FULL DUPLEX"};
+    const char *names[]={"V90MODEM","SMARTLINK ADI","CONEXANT CX93001","COURIER V.EVERYTHING","V90 FULL DUPLEX"};
     printf("#define DIL_NAME \"%s\"\n",names[profile]);
     emit_array("DIL_H",dil.h,8);emit_array("DIL_REF",dil.ref,8);
     emit_array("DIL_SP",dil.sp,dil.lsp);emit_array("DIL_TP",dil.tp,dil.ltp);
@@ -146,7 +149,7 @@ int main(int argc,char **argv) {
     /* Finish on full-cycle boundary; at least 750ms, real profiles may be longer. */
     const unsigned dil_len= ((6000+dil_cycle-1)/dil_cycle)*dil_cycle;
     const unsigned trn1_len=profile==3?30000:profile==4?20004:8004;
-    const unsigned ja_reps=profile==4?4:2,jd_reps=profile==4?8:32,
+    const unsigned ja_reps=profile==4?4:2,jd_reps=profile==4?8:profile==3?13:32,
         mp_reps=profile==4?64:32,trn2_len=profile==4?4002:8004,
         frames=profile==4?2668:1334;
     /* Two complete Ja repetitions, not an arbitrary six repetitions. */
@@ -162,9 +165,15 @@ int main(int argc,char **argv) {
     assert(v90_dil_generate_codewords(V90_LAW_ULAW,&decoded_dil,roundtrip,dil_cycle)==(int)dil_cycle);
     assert(memcmp(orig,roundtrip,dil_cycle)==0);
     free(orig);free(roundtrip);
+    if(profile==3){
+        /* The captured period includes two additional zero fill bits;
+         * the native encoder uses the canonical even-length Table 12. */
+        assert(n==2058);
+        for(int i=0;i<n;i++)assert(((b[i/8]>>(i%8))&1)==((courier_ja_capture[i/8]>>(i%8))&1));
+    }
     emit_bits("JA_BITS",b,n,true);
     v8bis_ref();
-    v90_start_phase3(s,80);
+    v90_start_phase3(s,u_info);
     assert(v90_copy_jd_bits(s,jd,72)==72);
     emit_bits("JD_BITS",jd,72,false);
     vpcm_cp_frame_t cpt,cp,cpprime;
@@ -248,25 +257,26 @@ int main(int argc,char **argv) {
 
     /* Exact downstream codeword oracle: every generated symbol through Ed,
      * B1d and one second of HDLC-idle data. Script transitions are explicit. */
-    s->u_info=80;s->tx_phase=V90_TX_SD;s->sample_count=0;s->rep_count=0;
-    for(int i=0;i<384+48;i++)cw(v90_phase3_codeword(s));
+    s->u_info=u_info;s->tx_phase=V90_TX_SD;s->sample_count=0;s->rep_count=0;
+    for(int i=0;i<384+48;i++){uint8_t code=v90_phase3_codeword(s);if(profile==3&&(code&127)==127)code=255;cw(code);}
     assert(s->tx_phase==V90_TX_TRN1D);
     /* Force selected duration independently of the environment cache. */
     for(int i=0;i<(int)trn1_len;i++) {
         int sign=v90_scramble_bit(&s->scrambler,1);s->diff_enc=sign;
-        cw(v90_pcm_signed_codeword(s->law,80,sign));
+        cw(v90_pcm_signed_codeword(s->law,u_info,sign));
     }
     for(int i=0;i<(int)jd_reps*72+12;i++){
         unsigned input=i<(int)jd_reps*72?jd[i%72]:0;
         s->diff_enc^=v90_scramble_bit(&s->scrambler,input);
-        cw(v90_pcm_signed_codeword(s->law,80,s->diff_enc));
+        cw(v90_pcm_signed_codeword(s->law,u_info,s->diff_enc));
     }
     uint8_t *dilbuf=malloc(dil_len);assert(dilbuf);
     assert(v90_dil_generate_codewords(V90_LAW_ULAW,&dil,dilbuf,dil_len)==(int)dil_len);
     uint32_t dil_crc=2166136261u;
-    for(unsigned i=0;i<dil_len;i++){cw(dilbuf[i]);dil_crc=(dil_crc^dilbuf[i])*16777619u;}
+    for(unsigned i=0;i<dil_len;i++){if(profile==3)dilbuf[i]=courier_dil_gain[dilbuf[i]];cw(dilbuf[i]);dil_crc=(dil_crc^dilbuf[i])*16777619u;}
     printf("#define EXPECT_DIL_CRC UINT32_C(0x%08x)\n",dil_crc);
     free(dilbuf);
+    s->u_info=80; /* shared Phase 4 fixture, not captured Courier parameters */
     unsigned cpt_speaker=((unsigned)cptn*8192+3199)/3200;
     unsigned cpt_ds0=(cpt_speaker-1)*8000/8192+1;
     unsigned ri_total=384+(6-cpt_ds0%6)%6+cpt_ds0;

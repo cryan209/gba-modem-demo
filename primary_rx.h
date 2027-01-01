@@ -11,7 +11,7 @@ typedef struct {
     unsigned pos,mode,pattern,pp_good,pp_bad,trn_good,trn_bad,lock;
 #ifdef GBA_NEGOTIATE
     uint32_t ja_q,ja_hash,ja_first_hash;
-    unsigned last_k,ja_pos,ja_crc,ja_frames,ja_bad;uint32_t ja_head[2];
+    unsigned last_k,ja_pos,ja_crc,ja_frames,ja_bad,ja_trn_target;uint32_t ja_head[2];
 #endif
 } primary_rx_t;
 void primary_rx_init(primary_rx_t *r);

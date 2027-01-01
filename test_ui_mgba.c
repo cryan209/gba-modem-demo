@@ -44,8 +44,9 @@ int main(int argc,char **argv){
         unsigned miss=rd(c,4);for(unsigned i=0;i<2000&&rd(c,3)!=DONE;i++){frames(c,1);if(rd(c,4)!=miss){printf("miss stage %u +%u\n",rd(c,3),rd(c,4)-miss);miss=rd(c,4);}}
         frames(c,10);
         printf("profile %u: Ja %u, DIL %u good/%u bad, payload %u bytes, hash %08x, misses %u, peak %u\n",profile,rd(c,102),rd(c,69),rd(c,70),rd(c,97),rd(c,99),rd(c,4),rd(c,15));fflush(stdout);
-        assert(rd(c,102)==3&&rd(c,70)==0&&rd(c,69)==((unsigned[]){500,144,119,120,120})[profile]);
-        assert(rd(c,11)==((unsigned[]){0xdac88ec5,0xde847f7d,0x987e8ccd,0x7f570615,0x703415bd})[profile]);
+        assert(rd(c,102)==(profile==3?1:3)&&rd(c,70)==0&&rd(c,69)==((unsigned[]){500,144,119,197,120})[profile]);
+        if(profile==3)assert(rd(c,59)==30000&&rd(c,61)==13&&rd(c,53)>14000);
+        assert(rd(c,11)==((unsigned[]){0xdac88ec5,0xde847f7d,0x987e8ccd,0x7afa4c07,0x703415bd})[profile]);
         assert(rd(c,90)==3&&rd(c,97)==12800&&rd(c,99)==0x42452ac5&&rd(c,4)==0&&rd(c,15)<8192);
         frames(c,70);assert(rd(c,112)==50&&rd(c,114)==50);printf("  All %u TX / %u RX payload frames logged (%u events)\n",rd(c,114),rd(c,112),rd(c,113));panel(video,"/tmp/baud-log.ppm");key(c,8);frames(c,5);assert(rd(c,105)==2);
     }

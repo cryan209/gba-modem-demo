@@ -38,10 +38,12 @@ COLD void primary_rx_trn(primary_rx_t *r)
     r->mode=1;r->symbol=r->pattern=0;r->next_q=r->t*25+1040;r->scrambler=0;
 }
 #ifdef GBA_NEGOTIATE
+#include "dil_profiles.h"
 /* The nominal local Ja window begins at the source's stage boundary.
  * Retain the delayed final TRN symbols, GPa state and carrier phase. */
 COLD void primary_rx_ja(primary_rx_t *r)
 {
+    r->ja_trn_target=dil_profiles[dil_selection].up_trn;
     r->ja_q=r->t*25+1040;r->ja_pos=0;r->ja_frames=r->ja_bad=0;
     r->ja_crc=65535;r->ja_hash=2166136261u;
     r->ja_first_hash=0;r->ja_head[0]=r->ja_head[1]=0;
@@ -170,7 +172,7 @@ void primary_rx_push(primary_rx_t *r,int sample)
     --r->pos;r->pcm[r->pos]=r->pcm[r->pos+33]=(int8_t)sample;
     unsigned n=r->t++*25;
 #ifdef GBA_NEGOTIATE
-    if(r->ja_q&&r->mode==1&&r->symbol==2048){
+    if(r->ja_q&&r->mode==1&&r->symbol==r->ja_trn_target){
         r->mode=2;r->symbol=0;r->next_q=r->ja_q;
     }
 #endif
