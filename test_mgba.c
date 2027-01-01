@@ -127,6 +127,19 @@ int main(int argc,char **argv) {
 #ifdef GBA_DUPLEX
     printf("Concurrent call samples %u (expected %u)\n",read32(core,12),host.overlap_samples);
     oracle_ok &= read32(core,12)==host.overlap_samples && host.overlap_samples>10000;
+    printf("ARM V.21 RX: low %u bits %08x, high %u bits %08x; low %u bytes %08x, high %u bytes %08x\n",
+           read32(core,20),read32(core,21),read32(core,22),read32(core,23),
+           read32(core,24),read32(core,25),read32(core,26),read32(core,27));
+    printf("Decoded V.8: CI=%u CM=%u JM=%u CJ=%u\n",read32(core,28),read32(core,29),read32(core,30),read32(core,31));
+    oracle_ok &= read32(core,20)==420 && read32(core,21)==0xbf6a621a &&
+                 read32(core,22)==270 && read32(core,23)==0xd6ac149c &&
+                 read32(core,24)==32 && read32(core,25)==0x5e62a138 &&
+                 read32(core,26)==24 && read32(core,27)==0x91f8b979 &&
+                 read32(core,28)==4 && read32(core,29)==3 && read32(core,30)==3 && read32(core,31)==1;
+    /* Check the actual four RX indicator palette entries at end of call. */
+    for(unsigned j=0;j<4;j++)
+        oracle_ok &= core->busRead16(core,0x05000000+2*(120+j))==
+                     (j==2?(31|(23<<5)|(8<<10)):(6|(31<<5)|(22<<10)));
 #endif
     unsigned blocks=read32(core,14), cycles=read32(core,13), maximum=read32(core,15);
     printf("ARM cycle budget: %u blocks, %.2f%% average, %u/8192 worst (%.2f%%)\n",
@@ -156,6 +169,11 @@ int main(int argc,char **argv) {
        && read32(core,7)==host.source_symbols && read32(core,8)==host.source_crc
        && read32(core,9)==host.up_symbols && read32(core,10)==host.up_crc
        && read32(core,11)==host.dil_crc;
+#ifdef GBA_DUPLEX
+    ok &= read32(core,20)==420 && read32(core,21)==0xbf6a621a &&
+          read32(core,22)==270 && read32(core,23)==0xd6ac149c &&
+          read32(core,28)==4 && read32(core,29)==3 && read32(core,30)==3 && read32(core,31)==1;
+#endif
     printf("A restart / B stop / full repeat: %s\n",ok?"PASS":"FAIL");
     core->deinit(core);free(video);
     return ok?0:1;

@@ -1,5 +1,8 @@
 #include <stdint.h>
 #include "demo.h"
+#ifdef GBA_DUPLEX
+#include "v21_rx.h"
+#endif
 #include "font5x7.h"
 #include "protocol_fixture.h"
 #define REG16(a) (*(volatile uint16_t *)(a))
@@ -30,6 +33,8 @@ typedef struct {
     uint32_t magic, produced, crc, stage, deadline_misses, repeats, peak;
     uint32_t source_symbols, source_crc, up_symbols, up_crc, dil_crc, overlap;
     uint32_t cycles_total, blocks, cycles_max, ui_updates, left_level, right_level, cpu_percent;
+    uint32_t rx_low_bits,rx_low_crc,rx_high_bits,rx_high_crc,rx_low_bytes,rx_low_byte_crc,rx_high_bytes,rx_high_byte_crc;
+    uint32_t rx_ci,rx_cm,rx_jm,rx_cj;
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
@@ -37,15 +42,16 @@ static demo_t tones;
 static unsigned meter_left,meter_right,meter_blocks,meter_cycles;
 static unsigned shown_left,shown_right,shown_cpu,shown_pct;
 static unsigned panel_pending;
+static v21_rx_t rx_low,rx_high;
 #endif
-static void pixel(int x,int y,unsigned c)
+__attribute__((section(".romtext"),noinline)) static void pixel(int x,int y,unsigned c)
 {
     if((unsigned)x>=240 || (unsigned)y>=160) return;
     volatile uint16_t *p=VRAM+y*120+x/2;
     uint16_t old=*p;
     *p=(uint16_t)((x&1)?((old&255)|(c<<8)):((old&0xff00)|c));
 }
-__attribute__((noinline)) static void text(int x,int y,const char *s,unsigned c,int scale)
+__attribute__((section(".romtext"),noinline)) static void text(int x,int y,const char *s,unsigned c,int scale)
 {
     for(;*s;s++,x+=6*scale) {
         unsigned i=(unsigned char)*s;
@@ -70,16 +76,16 @@ __attribute__((noinline)) static void text(int x,int y,const char *s,unsigned c,
 #define LIT_L RGB(6,31,22)
 #define LIT_R RGB(31,23,8)
 #define DIM RGB(9,14,16)
-__attribute__((noinline)) static void rect(int x,int y,int w,int h,unsigned color)
+__attribute__((section(".romtext"),noinline)) static void rect(int x,int y,int w,int h,unsigned color)
 {
     for(int j=0;j<h;j++)for(int i=0;i<w;i++)pixel(x+i,y+j,color);
 }
-static void bar(int x,int y,int count,int step,int w,unsigned base)
+__attribute__((section(".romtext"),noinline)) static void bar(int x,int y,int count,int step,int w,unsigned base)
 {
     for(int i=0;i<count;i++){PAL[base+i]=DIM;rect(x+i*step,y,w,6,base+i);}
 }
 /* Seven-segment CPU percentage, also implemented entirely in the palette. */
-static void digit_draw(int x,int y,unsigned base)
+__attribute__((section(".romtext"),noinline)) static void digit_draw(int x,int y,unsigned base)
 {
     rect(x+1,y,5,1,base+0);rect(x+6,y+1,1,3,base+1);
     rect(x+6,y+5,1,3,base+2);rect(x+1,y+8,5,1,base+3);
@@ -128,10 +134,22 @@ static void panel_update(void)
     unsigned miss=DEBUG.deadline_misses;
     PAL[4]=miss?PAL[0]:LIT_L;
     PAL[6]=miss?RGB(31,4,4):PAL[0];
+    /* These indicators are driven solely by received FSK payload, not the script. */
+    PAL[120]=rx_low.ci?LIT_L:DIM; PAL[121]=rx_low.cm?LIT_L:DIM;
+    PAL[122]=rx_high.jm?LIT_R:DIM; PAL[123]=rx_low.cj?LIT_L:DIM;
+    DEBUG.rx_low_bits=rx_low.bit_count; DEBUG.rx_low_crc=rx_low.bit_crc;
+    DEBUG.rx_high_bits=rx_high.bit_count; DEBUG.rx_high_crc=rx_high.bit_crc;
+    DEBUG.rx_low_bytes=rx_low.byte_count; DEBUG.rx_low_byte_crc=rx_low.byte_crc;
+    DEBUG.rx_high_bytes=rx_high.byte_count; DEBUG.rx_high_byte_crc=rx_high.byte_crc;
+    DEBUG.rx_ci=rx_low.ci; DEBUG.rx_cm=rx_low.cm;
+    DEBUG.rx_jm=rx_high.jm; DEBUG.rx_cj=rx_low.cj;
     DEBUG.ui_updates++;DEBUG.left_level=shown_left;DEBUG.right_level=shown_right;DEBUG.cpu_percent=shown_pct;
 }
-static void draw_duplex(void)
+__attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
 {
+    text(149,22,"RX:",2,1);
+    text(171,22,"CI",120,1);text(186,22,"CM",121,1);
+    text(201,22,"JM",122,1);text(216,22,"CJ",123,1);
     rect(8,31,224,1,2);
     text(8,36,"CALLER L / TX",1,1); PAL[5]=LIT_R;
     text(128,36,"ANSWER R / TX",5,1);
@@ -153,7 +171,7 @@ static void draw_duplex(void)
     text(8,145,"A RESTART    B STOP",2,1);
 }
 #endif
-static void draw(void)
+__attribute__((section(".romtext"),noinline)) static void draw(void)
 {
     DISPCNT=0x0404; REG16(0x04000020)=0x100; REG16(0x04000026)=0x100;
     for(unsigned i=0;i<240*160/2;i++) VRAM[i]=0;
@@ -225,6 +243,7 @@ static void reset(void)
 #ifdef GBA_DUPLEX
     meter_left=meter_right=meter_blocks=meter_cycles=0;
     shown_left=shown_right=shown_cpu=shown_pct=0;panel_pending=1;
+    v21_rx_init(&rx_low,0);v21_rx_init(&rx_high,1);
 #endif
     DEBUG.source_symbols=0; DEBUG.source_crc=tones.source_crc;
     DEBUG.up_symbols=0;DEBUG.up_crc=tones.up_crc;DEBUG.dil_crc=tones.dil_crc;DEBUG.overlap=0;
@@ -266,6 +285,14 @@ void gba_main(void)
             int8_t x=0,y=0;
             if(tones.stage!=DONE) {
                 demo_next(&tones,&x,&y);
+#ifdef GBA_DUPLEX
+                /* Monitor both internal line samples throughout the entire
+                 * V.8 interval. The receiver never gets a tone stage, bit
+                 * boundary, expected payload or transmit oscillator phase. */
+                if(tones.t>tones.caller.e[1].end&&(tones.stage<=CJ||tones.stage==CI)){
+                    v21_rx_push(&rx_low,x);v21_rx_push(&rx_high,y);
+                }
+#endif
                 crc=(crc^(uint8_t)x)*UINT32_C(16777619);
                 produced++;
                 unsigned peak=(unsigned)(x<0?-(int)x:x);
