@@ -12,6 +12,9 @@
 #define START_ANS 32957u
 #define V8_ANSWER_END 32480u
 #define SOURCE_END 101800u
+#define LAB_RATE_SYMBOLS 480u
+#define LAB_E_SYMBOLS 8u
+#define LAB_LANE_DELAY 161u
 enum { A,C,AC,CA,Z,S,COND,R,R3,E };
 typedef struct { uint16_t n;uint8_t kind; } event_t;
 static const event_t caller[]={{160,A},{80,C},{3745,Z},{64,S},{3600,COND},{1712,R},{8,E}};
@@ -34,7 +37,7 @@ void v32_lane_start(v32_lane_t *s,unsigned role){
     for(unsigned i=0;i<9;i++)s->i[i]=s->q[i]=0;
 }
 static void control_trace(v32_lane_t *s,unsigned p,unsigned shift,unsigned pair,unsigned kind){
-    unsigned delay=s->test&&s->role?16:0;
+    unsigned delay=s->test&&s->test!=V32_LOOP_DATA&&s->role?16:0;
     if(p<delay||((s->test?(p-delay)%4800:p)>=8))return;
     if(!shift)s->control_word=0;
     s->control_word|=pair<<shift;
@@ -46,9 +49,10 @@ unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
     unsigned k=255;const int8_t *map=v32_map_4800;
     unsigned before=s->train_count,at=s->test?before:s->pos;
     if(!s->test&&s->ev<n&&events[s->ev].kind==COND){if(at>=272)at-=272;else if(at>=256)at-=256;}
-    if(s->test>=V32_LOOP_AC&&s->test<=V32_LOOP_E){
+    if((s->test>=V32_LOOP_AC&&s->test<=V32_LOOP_E)||(s->test==V32_LOOP_DATA&&s->train_count<LAB_RATE_SYMBOLS+LAB_E_SYMBOLS)){
         unsigned p=s->train_count;
-        switch(s->test){
+        unsigned kind=s->test==V32_LOOP_DATA?(p<LAB_RATE_SYMBOLS?V32_LOOP_R:V32_LOOP_E):s->test;
+        switch(kind){
         case V32_LOOP_AC:k=s->role?(p&1?3:0):((p/160)&1?3:0);break;
         case V32_LOOP_S:k=p&1?2:0;break;
         case V32_LOOP_SBAR:k=p&1?1:3;break;
@@ -56,9 +60,9 @@ unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
             unsigned b0=scramble(s,1),b1=scramble(s,1);k=b0|(b1<<1);s->diff=k;break;
         }
         case V32_LOOP_R:case V32_LOOP_E:{
-            unsigned word=s->test==V32_LOOP_E?0x999f:s->role?0x9990:0x9ff0,shift=(p&7)*2;
+            unsigned word=kind==V32_LOOP_E?0x999f:s->role?0x9990:0x9ff0,shift=(p&7)*2;
             unsigned pair=(word>>shift)&3;
-            control_trace(s,p,shift,pair,s->test==V32_LOOP_E?TRACE_E:TRACE_R);
+            control_trace(s,s->test==V32_LOOP_DATA&&kind==V32_LOOP_E?p-LAB_RATE_SYMBOLS:p,shift,pair,kind==V32_LOOP_E?TRACE_E:TRACE_R);
             unsigned b0=scramble(s,pair&1),b1=scramble(s,pair>>1);
             k=s->diff=diff4[s->diff][b0|(b1<<1)];break;
         }
@@ -97,10 +101,10 @@ unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
         }
     }else if((!s->acq_gate||s->sync_seen)&&(s->stream||s->data_count<V32_DATA_SYMBOLS)){
         unsigned p=s->data_count,q=0,raw=0;
-        unsigned is_payload=(p>=128||s->test==V32_LOOP_DATA)&&s->test!=V32_LOOP_B1;
+        unsigned is_payload=p>=128&&s->test!=V32_LOOP_B1;
         if(!is_payload)raw=63;
         else{
-            unsigned j=(p-(s->test==V32_LOOP_DATA?0:128))*6;
+            unsigned j=(p-128)*6;
             if(s->role||(s->stream&&s->pattern==V32_FLAGS))raw=(0x7e7e>>(j&7))&63;
             else if(s->stream){
                 if(s->pattern==V32_ALT)raw=0x15;
@@ -124,8 +128,8 @@ unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
         map=v32_map_14400;s->data_count++;s->data_crc=(s->data_crc^k)*16777619u;
         /* Bounded diagnostic snapshots, 8 actual TX symbols (48 DTE bits)
          * every 4800 symbols. These are not received or decoded data. */
-        unsigned b1=s->test==V32_LOOP_B1||(!s->test&&p<128);
-        unsigned base=s->test||b1?0:128;
+        unsigned b1=s->test==V32_LOOP_B1||p<128;
+        unsigned base=b1?0:128;
         if(p>=base){
             unsigned j=(p-base)%4800;
             if(j<8){
@@ -139,7 +143,7 @@ unsigned v32_lane_symbol(v32_lane_t *s,int *re,int *im){
         }
     }
     if(s->train_count!=before){
-        unsigned delay=s->test&&s->role?16:0;
+        unsigned delay=s->test&&s->test!=V32_LOOP_DATA&&s->role?16:0;
         unsigned j=at>=delay?(s->test?(at-delay)%4800:at):8;
         if(j<8){s->trace_train[j]=(uint8_t)k;if(j==7)s->train_trace_ready=1;}
     }
@@ -202,14 +206,23 @@ __attribute__((noinline)) static void trace_add(v32_live_t *s,unsigned lane,unsi
     if(s->trace_count<V32_TRACE_CAP)s->trace_count++;
     s->trace_total++;
 }
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
 const v32_trace_event_t *v32_trace_get(const v32_live_t *s,unsigned index){
     if(index>=s->trace_count)return 0;
     return &s->trace[(s->trace_head-s->trace_count+index)&(V32_TRACE_CAP-1)];
 }
 /* Reassemble actual emitted V.21 bits into complete TX frame payloads.
  * No source bytes are copied into the receive side of the trace. */
-__attribute__((noinline)) static unsigned mod30(unsigned n){return n%30;}
-__attribute__((noinline)) static unsigned mod70(unsigned n){return n%70;}
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
+static unsigned mod30(unsigned n){return n%30;}
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
+static unsigned mod70(unsigned n){return n%70;}
 static void tx_note(v32_live_t *s,unsigned lane,unsigned phase,unsigned ord,unsigned bit){
     v32_tx_trace_t *q=&s->tx_trace[lane];
     if(q->phase==phase&&q->ordinal==ord)return;
@@ -423,13 +436,13 @@ static void rate_monitor(v32_live_t *s,unsigned laboratory){
         /* In independent endless lab loops, stagger acquisition of the
          * second receiver by 80 ms to keep both timing scans from peaking
          * in the same four-sample audio block. No TX timing is supplied. */
-        if(laboratory&&lane==1&&s->source_time<640)continue;
+        if(laboratory&&lane==1&&s->source_time-s->lab_start<640)continue;
         int8_t sample=lane?(s->mute&1?0:s->x):(s->mute&2?0:s->y);
         v32_rate_rx_push(rx,sample);
         if(rx->event){
             uint8_t bytes[2]={(uint8_t)rx->word,(uint8_t)(rx->word>>8)};
             trace_add(s,lane,TRACE_RX,rx->event==V32_RATE_R?TRACE_R:TRACE_E,bytes,2);
-            if(!laboratory&&rx->event==V32_RATE_E){
+            if((!laboratory||s->mode==V32_LOOP_DATA)&&rx->event==V32_RATE_E){
                 v32_qam_rx_t *q=&s->qam_rx[lane];unsigned slot=rx->clock+rx->offset;
                 if(slot>=10)slot-=10;q->slot=slot?slot-1:9;
                 q->scrambler=rx->candidate.scrambler;q->state=QAM_TRAIN;
@@ -450,6 +463,33 @@ static void qam_monitor(v32_live_t *s){
         if(rx->event)trace_add(s,lane,TRACE_RX,TRACE_DTE,rx->trace,6);
     }
 }
+/* Lab-only reacquisition: a local signal-loss/error event starts a real
+ * new R/E+B1 preamble, not a fabricated CONNECT or a standards retrain. */
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
+static void lab_loss(v32_live_t *s,unsigned t){
+    unsigned lane=s->qam_rx[1].state==QAM_FAIL||!s->rate_rx[1].last_e?1:0;
+    trace_det(s,lane,TRACE_LOSS);
+    s->lab_retry_at=t+640;s->lab_reset_step=1;
+}
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline))
+#endif
+static void lab_quiet(v32_live_t *s,unsigned t){
+    s->x=s->y=0;
+    if(s->mute||t<s->lab_retry_at)return;
+    if(s->lab_reset_step<=2){
+        unsigned lane=s->lab_reset_step-1;
+        v32_lane_t *l=&s->lane[lane];unsigned pat=l->pattern;
+        v32_lane_start(l,lane);l->test=V32_LOOP_DATA;l->stream=1;l->pattern=pat;
+        v32_rate_rx_init(&s->rate_rx[lane],lane^1,0);v32_qam_rx_init(&s->qam_rx[lane],lane^1,0,0);
+        s->qam_rx[lane].state=QAM_IDLE;s->lab_reset_step++;s->lab_retry_at=t+8;
+    }else{
+        s->rate_result=0;s->lab_start=t+1;s->lab_reset_step=0;s->lab_retries++;
+        trace_det(s,0,TRACE_RESTART);
+    }
+}
 static void loop_receive(v32_live_t *s){
     int8_t x=s->mute&1?0:s->x,y=s->mute&2?0:s->y;
     switch(s->mode){
@@ -466,20 +506,21 @@ static void loop_receive(v32_live_t *s){
         if(!s->sync[0].detected){v32_acq_push(&s->sync[0],y);if(s->sync[0].detected)trace_det(s,0,TRACE_S);}
         if(!s->sync[1].detected){v32_acq_push(&s->sync[1],x);if(s->sync[1].detected)trace_det(s,1,TRACE_S);}
         break;
-    default:break; /* TRN/B1/data loops are TX-only; HOLD has payload RX. */
+    default:break; /* TRN and B1 loops are TX-only; HOLD and DATA have payload RX. */
     }
 }
 #if defined(__arm__) && !defined(__APPLE__)
 __attribute__((section(".romtext"),noinline))
 #endif
 void v32_live_start(v32_live_t *s,unsigned mode){
-    s->mode=mode;s->stage=mode>=V32_LOOP_CI?(mode==V32_LOOP_DATA?REF_DATA:REF_TRAIN):REF_DIAL;s->t=0;s->crc=FNV;s->source_crc=FNV;s->source_count=0;
+    s->mode=mode;s->stage=mode>=V32_LOOP_CI?REF_TRAIN:REF_DIAL;s->t=0;s->crc=FNV;s->source_crc=FNV;s->source_count=0;
     s->frac=128;s->source_time=0;s->v8phase[0]=s->v8phase[1]=0;s->x=s->y=0;
     v32_lane_start(&s->lane[0],0);v32_lane_start(&s->lane[1],1);
     s->lane[0].stream=s->lane[1].stream=!!mode;
     s->lane[0].acq_gate=s->lane[1].acq_gate=mode==V32_HOLD;
     for(unsigned i=0;i<2;i++)s->lane[i].test=mode>=V32_LOOP_AC?mode:0;
     s->v8_result=s->acq_result=s->sync_result=s->rate_result=s->mute=0;
+    s->lab_start=s->lab_retry_at=s->lab_reset_step=s->lab_retries=0;
     v32_qam_rx_init(&s->qam_rx[0],1,0,0);v32_qam_rx_init(&s->qam_rx[1],0,0,0);
     s->qam_rx[0].state=s->qam_rx[1].state=QAM_IDLE;
     v32_rate_rx_init(&s->rate_rx[0],1,mode==V32_LOOP_E);v32_rate_rx_init(&s->rate_rx[1],0,mode==V32_LOOP_E);
@@ -503,7 +544,10 @@ void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
             s->frac-=128;
             unsigned t=s->source_time++;
             if(!s->mode&&t>=SOURCE_END){s->stage=REF_END;return;}
-            if(s->mode>=V32_LOOP_CI){
+            if(s->mode==V32_LOOP_DATA){
+                if(s->lab_reset_step)lab_quiet(s,t);
+                else{s->x=v32_lane_sample(&s->lane[0]);s->y=t-s->lab_start>=LAB_LANE_DELAY?v32_lane_sample(&s->lane[1]):0;}
+            }else if(s->mode>=V32_LOOP_CI){
                 s->x=s->mode<V32_LOOP_AC?loop_v8(s,0,t):v32_lane_sample(&s->lane[0]);
                 s->y=s->mode<V32_LOOP_AC?loop_v8(s,1,t):v32_lane_sample(&s->lane[1]);
                 loop_receive(s);
@@ -511,17 +555,20 @@ void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
                 s->x=t<s->training_start[0]?hold_v8(s,0,t):v32_lane_sample(&s->lane[0]);
                 s->y=t<s->training_start[1]?hold_v8(s,1,t):v32_lane_sample(&s->lane[1]);
                 if(!s->sync_result)hold_receive(s,t);
-                if(s->qam_rx[0].state||s->qam_rx[1].state)qam_monitor(s);
-                if(!s->rate_result&&(s->sync[0].detected||s->sync[1].detected))rate_monitor(s,0);
-                if(!s->rate_result&&(s->lane[0].data_count>=128||s->lane[1].data_count>=128)){
-                    /* E must have been genuinely decoded before user data.
-                     * B1 is the training guard while the opposite E arrives. */
-                    s->rate_result=2;s->stage=REF_END;
-                }
-                if(s->stage==REF_END)return;
+
             }else{
                 s->x=t<START_CALL?v8(s,0,t):v32_lane_sample(&s->lane[0]);
                 s->y=t<START_ANS?v8(s,1,t):v32_lane_sample(&s->lane[1]);
+            }
+            if(s->mode==V32_HOLD||(s->mode==V32_LOOP_DATA&&!s->lab_reset_step&&t>=s->lab_start)){
+                unsigned lab=s->mode==V32_LOOP_DATA;
+                if(s->qam_rx[0].state||s->qam_rx[1].state)qam_monitor(s);
+                if(!s->rate_result&&(lab||s->sync[0].detected||s->sync[1].detected))rate_monitor(s,lab);
+                unsigned missing=!s->rate_result&&(s->lane[0].data_count>=128||s->lane[1].data_count>=128);
+                if(lab){
+                    if(missing||s->qam_rx[0].state==QAM_FAIL||s->qam_rx[1].state==QAM_FAIL)lab_loss(s,t);
+                }else if(missing){s->rate_result=2;s->stage=REF_END;}
+                if(s->stage==REF_END)return;
             }
             for(unsigned lane=0;lane<2;lane++){
                 v32_lane_t *l=&s->lane[lane];
@@ -540,7 +587,7 @@ void v32_live_next(v32_live_t *s,int8_t *a,int8_t *b){
             s->source_count++;
             s->source_crc=(s->source_crc^(uint8_t)s->x)*16777619u;
             s->source_crc=(s->source_crc^(uint8_t)s->y)*16777619u;
-            if(s->mode>=V32_LOOP_CI)s->stage=s->mode==V32_LOOP_DATA?REF_DATA:REF_TRAIN;
+            if(s->mode>=V32_LOOP_CI)s->stage=s->mode==V32_LOOP_DATA&&!s->lab_reset_step&&s->lane[0].data_count>=128&&s->lane[1].data_count>=128?REF_DATA:REF_TRAIN;
             else if(!s->mode&&s->lane[0].data_count==V32_DATA_SYMBOLS&&s->lane[1].data_count==V32_DATA_SYMBOLS)s->stage=REF_RELEASE;
             else if(s->lane[0].data_count>=128&&s->lane[1].data_count>=128)s->stage=REF_DATA;
             else s->stage=REF_TRAIN;
@@ -569,6 +616,10 @@ unsigned v32_live_phase(const v32_live_t *s,unsigned role){
         case V32_LOOP_TRN:return V32_TRN;
         case V32_LOOP_R:case V32_LOOP_E:return V32_RATE;
         case V32_LOOP_B1:return V32_B1;
+        case V32_LOOP_DATA:
+            if(s->lab_reset_step||s->source_time<=s->lab_start||(role&&s->source_time-s->lab_start<LAB_LANE_DELAY))return V32_IDLE;
+            if(s->lane[role].train_count<LAB_RATE_SYMBOLS+LAB_E_SYMBOLS)return V32_RATE;
+            return s->lane[role].data_count<128?V32_B1:V32_DATA;
         default:return V32_DATA;
         }
     }

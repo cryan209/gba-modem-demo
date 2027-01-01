@@ -330,10 +330,39 @@ int main(int argc,char **argv){
         if(m>=V32_LOOP_TRN)assert((rd(c,23)&15)==0);
         if(m==V32_LOOP_R)assert(rd(c,47)&&rd(c,48)&&!rd(c,49)&&!rd(c,50));
         if(m==V32_LOOP_E)assert(rd(c,49)==0x999f&&rd(c,50)==0x999f);
+        if(m==V32_LOOP_DATA){assert(rd(c,46)==1&&rd(c,53)==QAM_DATA&&rd(c,54)==QAM_DATA&&rd(c,55)>3000&&rd(c,56)>3000);
+            assert(rd(c,57)==expected_crc(rd(c,55),1)&&rd(c,58)==expected_crc(rd(c,56),1));}
         v32_live_start(&hold,m);v32_live_set_pattern(&hold,V32_FLAGS);compare_hold(c,&hold);
         printf("Protocol loop %u: %u frames, trace %u events, peak %.2f%%, no audio misses.\n",m,rd(c,3),rd(c,37),100.0*rd(c,8)/8192);
         key(c,2);
     }
+    /* The continuous DATA lab now starts with real R/E+B1. A missing E
+     * or a later hard RX failure stops the loop, and releasing the mute
+     * leads to a fresh rate/B1 preamble, never a fabricated CONNECT. */
+    menu_pick(c,V32_LOOP_DATA);
+    c->setKeys(c,1|0x200);c->runFrame(c);c->setKeys(c,0x200);
+    for(unsigned i=0;i<90;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
+    assert(rd(c,61)==0&&rd(c,62)==1&&rd(c,55)==0&&rd(c,56)==0&&rd(c,9)==0);
+    for(unsigned cycle=0;cycle<6;cycle++){
+        c->setKeys(c,0);
+        for(unsigned i=0;i<180;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
+        assert(rd(c,2)==REF_DATA&&rd(c,61)==cycle+1&&rd(c,62)==0&&rd(c,53)==QAM_DATA&&rd(c,54)==QAM_DATA);
+        assert(rd(c,55)>3000&&rd(c,56)>3000&&rd(c,59)==0&&rd(c,60)==0&&rd(c,9)==0);
+        assert(rd(c,57)==expected_crc(rd(c,55),1)&&rd(c,58)==expected_crc(rd(c,56),1));
+        printf("DATA lab recovery %u: %u/%u decoded bytes, independent CRCs exact, zero audio misses.\n",cycle+1,rd(c,55),rd(c,56));
+        c->setKeys(c,cycle&1?0x100:0x200);
+        for(unsigned i=0;i<30;i++){c->runFrame(c);blip_clear(l);blip_clear(r);}
+        assert(rd(c,61)==cycle+1&&rd(c,62)==1&&rd(c,9)==0);
+        assert(rd(c,cycle&1?53:54)==QAM_FAIL);
+    }
+    unsigned loss=0,restarts=0,addr=rd(c,41),head_lab=rd(c,40),count_lab=rd(c,39);
+    for(unsigned i=0;i<count_lab;i++){
+        unsigned meta=c->busRead32(c,addr+16*((head_lab-count_lab+i)&255)+4);
+        if((meta>>8&255)==TRACE_DET){loss+=(meta>>16&255)==TRACE_LOSS;restarts+=(meta>>16&255)==TRACE_RESTART;}
+    }
+    assert(loss==7&&restarts==6);
+    printf("DATA lab trace: %u real loss detections and %u fresh preambles.\n",loss,restarts);
+    c->setKeys(c,0);key(c,2);
     /* Actual line RX mute can't manufacture logged bytes. */
     menu_pick(c,V32_LOOP_MENU);
     c->setKeys(c,1|0x200);c->runFrame(c);c->setKeys(c,0x200);

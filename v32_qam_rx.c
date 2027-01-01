@@ -4,6 +4,7 @@
  * subsequent PCM supplies all payload decisions. No TX-state access. */
 #include "v32_qam_rx.h"
 #include "reverse6.h"
+const uint8_t reverse6[64]={0,32,16,48,8,40,24,56,4,36,20,52,12,44,28,60,2,34,18,50,10,42,26,58,6,38,22,54,14,46,30,62,1,33,17,49,9,41,25,57,5,37,21,53,13,45,29,61,3,35,19,51,11,43,27,59,7,39,23,55,15,47,31,63};
 #if defined(__arm__) && !defined(__APPLE__)
 #define QAM_TABLE __attribute__((section(".romsymbols")))
 #else
@@ -140,14 +141,7 @@ __attribute__((noinline)) static void train(v32_qam_rx_t *s,unsigned idx,int32_t
         if(idx==127)s->state=QAM_DATA;
     }
 }
-void v32_qam_rx_push(v32_qam_rx_t *s,int8_t sample){
-    s->event=0;if(s->state==QAM_IDLE||s->state==QAM_FAIL)return;
-    unsigned slot=s->slot,p=s->pos;
-    s->pcm[p]=s->pcm[p+27]=sample;
-    if(++p==27)p=0;s->pos=p;s->slot=slot+3>=10?slot-7:slot+3;
-    if(++s->age<=7)return;
-    if(slot>=3){if(s->pending_gain){gain_step(s,s->pending_gain);s->pending_gain=0;}return;}
-    unsigned idx=s->symbol++;
+__attribute__((noinline)) static void qam_symbol(v32_qam_rx_t *s,unsigned idx,unsigned p,unsigned slot){
     int32_t re=0,im=0;
     if(s->age>=27&&(idx<40||idx>=128||(idx>=48&&idx<96&&(idx&3)<3)||(idx>=104&&!(idx&1)))){
         uint32_t a0=fir(s->pcm+p,qam_fir[idx>=48&&idx<96?(idx&3):s->bias][slot]);
@@ -160,4 +154,13 @@ void v32_qam_rx_push(v32_qam_rx_t *s,int8_t sample){
         unsigned k=slice(s,re,im);if(k==255){fail(s);return;}
         decode(s,k);
     }
+}
+void v32_qam_rx_push(v32_qam_rx_t *s,int8_t sample){
+    s->event=0;if(s->state==QAM_IDLE||s->state==QAM_FAIL)return;
+    unsigned slot=s->slot,p=s->pos;
+    s->pcm[p]=s->pcm[p+27]=sample;
+    if(++p==27)p=0;s->pos=p;s->slot=slot+3>=10?slot-7:slot+3;
+    if(++s->age<=7)return;
+    if(slot>=3){if(s->pending_gain){gain_step(s,s->pending_gain);s->pending_gain=0;}return;}
+    qam_symbol(s,s->symbol++,p,slot);
 }

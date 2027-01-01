@@ -34,8 +34,8 @@ enum { VIEW_PANEL, VIEW_LOG, VIEW_MENU };
 static const char *const mode_name[V32_MODES]={
     "AUTO TRACE CALL","HOLD LIVE CALL","CI V.21 LOW","ANSAM 2100 HZ","CM / JM V.21",
     "CJ V.21 LOW","A/C AND AC","S SYNCHRONIZATION","S-BAR SYNC","TRN QPSK",
-    "RATE R WORDS","E RATE WORD","B1 ALL ONES","DATA 128 QAM"};
-static const char *const trace_name[]={"CI","CM","JM","CJ","DTE","QAM","ANS","AC","A/C","S","T4","R","E","B1"};
+    "RATE R WORDS","E RATE WORD","B1 ALL ONES","DATA 128 QAM RX"};
+static const char *const trace_name[]={"CI","CM","JM","CJ","DTE","QAM","ANS","AC","A/C","S","T4","R","E","B1","LOSS","RESTART"};
 /* Mode-0 text tiles occupy otherwise unused VRAM. The full front-panel
  * bitmap is preserved when switching screens; no large timed blits. */
 __attribute__((section(".romtext"),noinline)) static void init_tiles(void){
@@ -108,7 +108,7 @@ __attribute__((noinline)) static void ui_step(void){
         }else if(r==1)tile_line(r,"TX GREEN RX AMBER DET CYAN",T_TEXT);
         else if(r>=2&&r<18){
             if(r-2<ui_visible)log_line(r,ui_first+r-2);else tile_line(r,"",T_TEXT);
-        }else if(r==18)tile_line(r,"RX V.21 R/E & HOLD DTE",T_DET);
+        }else if(r==18)tile_line(r,"RX V.21 R/E & QAM DTE",T_DET);
         else tile_line(r,"UP DOWN SCROLL SELECT PANEL",T_TEXT);
     }
     if(ui_row>=20){tile_front^=1;R16(0x04000008)=(3u<<2)|((30u+tile_front)<<8);R16(0x04000000)=0x0100;ui_dirty=0;ui_row=0;}
@@ -251,8 +251,8 @@ static void panel(unsigned left,unsigned right){
     PAL[RX_AC]=mode&&(call.acq_result==1||(mode==V32_LOOP_AC&&call.ac[0].detected&&call.ac[1].detected))?GREEN:DIM;
     PAL[RX_S]=mode&&(call.sync_result==1||(mode>=V32_LOOP_S&&mode<=V32_LOOP_SBAR&&call.sync[0].detected&&call.sync[1].detected))?GREEN:DIM;
     PAL[RX_RE]=(call.rate_result==1||(mode==V32_LOOP_R&&call.rate_rx[0].r_count&&call.rate_rx[1].r_count))?GREEN:DIM;
-    PAL[RX_QAM]=mode==V32_HOLD&&call.qam_rx[0].state==QAM_DATA&&call.qam_rx[1].state==QAM_DATA?GREEN:DIM;
-    PAL[RX_FAIL]=mode&&((call.stage==REF_END&&(call.v8_result==2||call.acq_result==2||call.sync_result==2||call.rate_result==2))||call.qam_rx[0].state==QAM_FAIL||call.qam_rx[1].state==QAM_FAIL)?RGB(31,4,4):PAL[0];
+    PAL[RX_QAM]=(mode==V32_HOLD||mode==V32_LOOP_DATA)&&call.qam_rx[0].state==QAM_DATA&&call.qam_rx[1].state==QAM_DATA?GREEN:DIM;
+    PAL[RX_FAIL]=mode&&((call.stage==REF_END&&(call.v8_result==2||call.acq_result==2||call.sync_result==2||call.rate_result==2))||call.qam_rx[0].state==QAM_FAIL||call.qam_rx[1].state==QAM_FAIL||call.lab_reset_step)?RGB(31,4,4):PAL[0];
     DBG[21]=pattern;
     DBG[23]=(ci?1:0)|(cm?2:0)|(jm?4:0)|(cj?8:0)|
         (call.tone.detected?16:0)|(call.ac[0].detected?32:0)|(call.ac[1].detected?64:0)|
@@ -278,7 +278,7 @@ __attribute__((section(".romtext"),noinline)) static void snapshot(void){
     DBG[33]=call.rx_low.cm;DBG[34]=call.rx_high.jm;
     DBG[35]=call.rx_low.byte_crc;DBG[36]=call.rx_high.byte_crc;
     DBG[46]=call.rate_result;DBG[47]=call.rate_rx[0].r_count;DBG[48]=call.rate_rx[1].r_count;DBG[49]=call.rate_rx[0].last_e;DBG[50]=call.rate_rx[1].last_e;
-    DBG[53]=call.qam_rx[0].state;DBG[54]=call.qam_rx[1].state;DBG[55]=call.qam_rx[0].bytes;DBG[56]=call.qam_rx[1].bytes;DBG[57]=call.qam_rx[0].crc;DBG[58]=call.qam_rx[1].crc;DBG[59]=call.qam_rx[0].errors;DBG[60]=call.qam_rx[1].errors;
+    DBG[53]=call.qam_rx[0].state;DBG[54]=call.qam_rx[1].state;DBG[55]=call.qam_rx[0].bytes;DBG[56]=call.qam_rx[1].bytes;DBG[57]=call.qam_rx[0].crc;DBG[58]=call.qam_rx[1].crc;DBG[59]=call.qam_rx[0].errors;DBG[60]=call.qam_rx[1].errors;DBG[61]=call.lab_retries;DBG[62]=call.lab_reset_step;
     DBG[37]=call.trace_total;DBG[38]=call.trace_crc;DBG[39]=call.trace_count;DBG[40]=call.trace_head;
     DBG[41]=(uint32_t)(uintptr_t)call.trace;DBG[42]=view;DBG[43]=menu_choice;DBG[44]=scroll;
     for(unsigned lane=0;lane<2;lane++){
@@ -289,7 +289,7 @@ __attribute__((section(".romtext"),noinline)) static void snapshot(void){
 #endif
 void gba_main(void){
     R16(0x04000208)=0;R16(0x04000102)=0;R16(0x04000106)=0;R16(0x0400010a)=0;
-    for(unsigned i=0;i<=60;i++)DBG[i]=0;
+    for(unsigned i=0;i<=62;i++)DBG[i]=0;
     DBG[0]=0x434f4d50;
 #ifdef GBA_V32_LIVE
     mode=1; /* Real-time HOLD is the normal interactive experience. */
@@ -398,6 +398,7 @@ void gba_main(void){
         ++blocks;
 #ifdef GBA_V32_LIVE
         if(live&&((call.t&127u)==0||call.stage==REF_END))phase_pending=1;
+        if(live&&((call.t&255u)==0||call.stage==REF_END))snapshot_pending=1;
         if(phase_pending&&(uint16_t)(R16(0x04000108)-began)<6100){phase_panel();phase_pending=0;work_flags=5;}
         else
 #endif
@@ -408,7 +409,7 @@ void gba_main(void){
 #endif
         }
 #ifdef GBA_V32_LIVE
-        else if(snapshot_pending&&(uint16_t)(R16(0x04000108)-began)<5800){snapshot();snapshot_pending=0;work_flags=4;}
+        else if(snapshot_pending&&(uint16_t)(R16(0x04000108)-began)<6100){snapshot();snapshot_pending=0;work_flags=4;}
         else if(view==VIEW_PANEL&&number_step&&(uint16_t)(R16(0x04000108)-began)<6100){number_update();work_flags=3;}
         else if((uint16_t)(R16(0x04000108)-began)<ui_budget){ui_step();work_flags=2;}
 #endif

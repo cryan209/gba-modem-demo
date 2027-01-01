@@ -8,7 +8,7 @@ enum { V32_AUTO, V32_HOLD, V32_LOOP_CI, V32_LOOP_ANS, V32_LOOP_MENU,
        V32_LOOP_CJ, V32_LOOP_AC, V32_LOOP_S, V32_LOOP_SBAR, V32_LOOP_TRN,
        V32_LOOP_R, V32_LOOP_E, V32_LOOP_B1, V32_LOOP_DATA, V32_MODES };
 enum { TRACE_CI, TRACE_CM, TRACE_JM, TRACE_CJ, TRACE_DTE, TRACE_QAM,
-       TRACE_ANS, TRACE_AC, TRACE_A, TRACE_S, TRACE_TSYM, TRACE_R, TRACE_E, TRACE_B1 };
+       TRACE_ANS, TRACE_AC, TRACE_A, TRACE_S, TRACE_TSYM, TRACE_R, TRACE_E, TRACE_B1, TRACE_LOSS, TRACE_RESTART };
 enum { TRACE_TX, TRACE_RX, TRACE_DET };
 #define V32_TRACE_CAP 256u
 typedef struct {
@@ -45,6 +45,8 @@ typedef struct {
     v32_qam_rx_t qam_rx[2];
     uint32_t ci_end,ans_start,ans_end,cm_start,cm_end,cj_end,jm_start,jm_end,training_start[2];
     unsigned v8_result,acq_result,sync_result,rate_result,mute;
+    uint32_t lab_start,lab_retry_at;
+    unsigned lab_reset_step,lab_retries;
     v32_tx_trace_t tx_trace[2];
     #if defined(__arm__) && !defined(__APPLE__)
     v32_trace_event_t *trace;

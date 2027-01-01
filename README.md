@@ -700,3 +700,32 @@ from symbol errors/retrain, implement LAPM, connect to a real line, or
 support other V.32bis data rates. Decoded bytes are physical-layer bits,
 not necessarily interpreted application data. Physical GBA timing still
 needs measurement.
+
+## Continuous DATA receiver and signal-loss recovery (v0.12.0)
+
+The START menu's **DATA 128 QAM RX** mode now starts with a short, real
+rate-word preamble (480 R symbols, one eight-symbol E and 128 B1 symbols
+per direction). It then runs the same full-duplex PCM payload receiver
+as HOLD indefinitely, using the selected PRBS/0x55/HDLC flag pattern.
+This does not replay or reconstruct received bytes from the transmitter.
+
+Hold L or R to mute its internal receive path. A missing E during
+startup, or a failed QAM decision during data, causes the lab to stop
+transmission and record **DET LOSS**. Releasing the mute permits a quiet
+interval and a new genuine R/E/B1 preamble (**DET RESTART**). The
+receiver then qualifies and decodes a fresh payload; the TX and RX
+session counters reset but the trace keeps preceding entries. This is
+a controlled **laboratory reacquisition**, not the ITU V.32bis in-call
+retrain protocol; HOLD retains its explicit failure/redial behavior.
+
+![Actual lab signal-loss detection and fresh acquisition](docs/gba-v32bis-lab-recovery.png)
+
+The mGBA regression muted a path before E (no payload), then alternated
+the two muted directions over six automatic recoveries, decoding
+58,746 bytes with independently checked serial-source CRCs and zero
+audio deadline misses. The trace contains seven real loss detections
+and six fresh preambles. The full HOLD regression still decodes
+203,666 bytes exactly through live payload changes; worst measured
+four-sample block is 97.02% of the ARM7 cycle budget (96.90% in DATA
+lab). AUTO's original waveform, the other 11 loops, and all four
+comparison playback modes remain verified.
