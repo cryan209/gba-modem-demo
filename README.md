@@ -1,10 +1,23 @@
-# Baud GBA modem lab
+# Baud Modem — GBA homebrew
 
-A bare-metal ARM7TDMI speaker experiment, not a complete V.90 modem.
-Open `build/baud-modem.gba` in mGBA (or a GBA flash cartridge). It starts
-automatically; **A** restarts, **B** stops. The screen shows the scripted
-call phases and progress through the individual signals. No inbound
-audio, telephone connection, adaptive receiver, or prerecorded PCM audio.
+A bare-metal ARM7TDMI dial-up modem sound synthesizer for the Game Boy
+Advance. It renders the signals of a full scripted V.90 call in real
+time, including simultaneous upstream and downstream data-mode sounds.
+There are no prerecorded audio samples, no incoming line audio and no
+actual telephone or network connection.
+
+**[Download the ROMs](https://github.com/cryan209/gba-modem-demo/releases/latest)**
+
+Open `baud-modem-full-call.gba` in mGBA or on a GBA flash cartridge.
+The call starts automatically; **A** restarts, **B** stops. Stereo
+headphones separate caller (left) and answerer (right). The built-in
+mono speaker mixes the two signals.
+
+![Training phase on the GBA](docs/gba-training.png)
+![Data mode on the GBA](docs/gba-data.png)
+
+Screenshots are actual mGBA frames from the concurrent full-call demo.
+Physical hardware has not yet been tested.
 
 ## Tone sequence
 
@@ -70,10 +83,12 @@ after the selection exchange rather than claiming it negotiated V.90.
 ## Build and test
 
 Requires an ARM-targeting Clang, ARM bare-metal binutils and Python 3.
-For example, on Scott's Mac:
+For example, on macOS with Homebrew LLVM and arm-none-eabi binutils:
 
 ```sh
-make CC_ARM=/opt/homebrew/opt/llvm/bin/clang
+make DUPLEX=1 CC_ARM=/opt/homebrew/opt/llvm/bin/clang
+make test DUPLEX=1 CC_ARM=/opt/homebrew/opt/llvm/bin/clang
+# Mono profile 0 and the alternative profiles:
 make test CC_ARM=/opt/homebrew/opt/llvm/bin/clang
 make profiles CC_ARM=/opt/homebrew/opt/llvm/bin/clang
 # One specific profile or the V.8bis demo:
@@ -87,8 +102,11 @@ compares generated sample CRCs with native execution. It captures the
 **emulated speaker output** to `build/actual-speaker.wav`, then independently
 decodes V.21/INFO messages and measures ANSam and both probe spectra.
 
-The checked-in `protocol_fixture_*.h` files contain only bit messages, DIL descriptors, coordinates and reference checksums, not PCM. Regenerate it in the native root checkout
-using `make gba_protocol_fixture`. This compares the chosen scripted signal
+The checked-in `protocol_fixture_*.h` files contain only bit messages, DIL descriptors, coordinates and reference checksums, not PCM. Regenerate it in the [v90modem source checkout](https://github.com/cryan209/v90modem/tree/1f2fabc9096db1c28fbded6d5a21274010492cee) (not here)
+using `make gba_protocol_fixture` from the v90modem root; copy the updated
+`port/gba-tone-demo/protocol_fixture_*.h` files into this repository.
+`gen_protocol.c` is the reference generator from that checkout; it depends
+on the native engine and is not part of the standalone ROM build. This compares the chosen scripted signal
 sequence against the production V.90 digital and analogue encoders and
 exports the fixed V.34 B1 constellation fixture. `python3 gen_rrc.py`
 regenerates the two coefficient tables (CC rolloff .75; primary .12 with
@@ -164,7 +182,8 @@ in cartridge ROM, not writable RAM.
 
 ## Native call reference with actual payload and hangup
 
-Build the native engine (root `make v90_engine_peer`), then run:
+This optional reference requires the [v90modem checkout at 1f2fabc9](https://github.com/cryan209/v90modem/tree/1f2fabc9096db1c28fbded6d5a21274010492cee).
+From that checkout, build the native engine (root `make v90_engine_peer`), then run:
 
 ```sh
 python3 port/gba-tone-demo/native_call_capture.py /tmp/baud-native-call
@@ -180,3 +199,25 @@ closed-loop bearer. A Jan 1 run connected at 13.36 s (56,000 downstream,
 31,200 upstream), verified 8,192/8,192 bytes each way, issued ATH at 17.72 s
 and completed release by 18.54 s. Raw streams, logs and timing report are
 saved locally; none of those waveform recordings are committed to Git.
+
+## Performance
+
+In an instrumented mGBA run of the simultaneous full-call demo, the
+16.777216 MHz ARM7 spent about 34.8% of its four-sample processing budget
+on average, with a 89.7% peak (7,352 of 8,192 CPU cycles). No missed audio
+deadlines were observed. These figures measure time spent producing
+audio and updating status, not CPU utilization including the busy-wait
+loop. This does not include a modem receiver or adaptive equalizer.
+The release ROM is approximately 50 KiB; code/data/BSS occupy 25.8 KiB
+of IWRAM, with 4 KiB reserved for the stack.
+
+## Source and license
+
+Originally developed in [cryan209/v90modem](https://github.com/cryan209/v90modem)
+under `port/gba-tone-demo`, through upstream commit
+[`1f2fabc9`](https://github.com/cryan209/v90modem/commit/1f2fabc9096db1c28fbded6d5a21274010492cee).
+The four original GBA development commits are preserved as standalone
+directory-only history. This standalone repository retains the parent
+project's GPL-2.0 license; see [LICENSE](LICENSE). The generated protocol
+fixtures are modulation symbols and bits, not proprietary modem firmware,
+recordings, or BIOS images. mGBA is an optional external test dependency.
