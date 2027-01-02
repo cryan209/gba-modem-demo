@@ -40,7 +40,9 @@ $(BUILD)/audio-dma-$(AUDIO_DMA)-$(DMA_HALT): | $(BUILD)
 	touch $@
 $(BUILD)/boot.o: boot.s | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
-$(BUILD)/modem_tones.o: modem_tones.c modem_tones.h sine256.h $(FIXTURES) rrc_tables.h | $(BUILD)
+qpsk_fir.h: gen_qpsk_fir.py rrc_tables.h
+	python3 gen_qpsk_fir.py
+$(BUILD)/modem_tones.o: modem_tones.c modem_tones.h sine256.h $(FIXTURES) rrc_tables.h qpsk_fir.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/duplex_call.o: duplex_call.c duplex_call.h modem_tones.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h cp_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h $(FIXTURES) | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
@@ -96,7 +98,7 @@ $(BUILD)/test_ui_mgba: test_ui_mgba.c font5x7.h modem_tones.h dil_profiles.h | $
 	$(CC) -O2 -I$(MGBA_PREFIX)/include test_ui_mgba.c -L$(MGBA_PREFIX)/lib -lmgba -Wl,-rpath,$(MGBA_PREFIX)/lib -o $@
 test-ui: $(BUILD)/baud-modem.gba $(BUILD)/test_ui_mgba
 	$(BUILD)/test_ui_mgba $(BUILD)/baud-modem.gba
-$(BUILD)/test_mgba: test_mgba.c modem_tones.c $(DUPLEX_SRC) demo.h duplex_call.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h cp_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h hdlc_rx_tables.h data_slice_tables.h dil_rx_tables.h primary_rx_tables.h ja_rules.h modem_tones.h sine256.h $(FIXTURES) rrc_tables.h | $(BUILD)
+$(BUILD)/test_mgba: test_mgba.c modem_tones.c $(DUPLEX_SRC) demo.h duplex_call.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h cp_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h hdlc_rx_tables.h data_slice_tables.h dil_rx_tables.h primary_rx_tables.h ja_rules.h modem_tones.h sine256.h $(FIXTURES) rrc_tables.h qpsk_fir.h | $(BUILD)
 	$(CC) $(DEMO_FLAGS) -O2 -I$(MGBA_PREFIX)/include test_mgba.c modem_tones.c $(DUPLEX_SRC) -L$(MGBA_PREFIX)/lib -lmgba -Wl,-rpath,$(MGBA_PREFIX)/lib -o $@
 $(BUILD)/test_v21_rx: test_v21_rx.c v21_rx.c v21_rx.h | $(BUILD)
 	$(CC) -O2 -Wall -Wextra test_v21_rx.c v21_rx.c -lm -o $@
@@ -119,7 +121,7 @@ $(BUILD)/test_dil_rx: test_dil_rx.c modem_tones.c dil_rx.c dil_rx.h dil_rx_table
 	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_dil_rx.c modem_tones.c dil_rx.c -o $@
 $(BUILD)/test_phase4_rx: test_phase4_rx.c phase4_rx.c phase4_rx.h | $(BUILD)
 	$(CC) -O2 -Wall -Wextra test_phase4_rx.c phase4_rx.c -o $@
-$(BUILD)/test_packed_mapper: test_packed_mapper.c modem_tones.c modem_tones.h rrc_tables.h $(FIXTURES) | $(BUILD)
+$(BUILD)/test_packed_mapper: test_packed_mapper.c modem_tones.c modem_tones.h rrc_tables.h qpsk_fir.h $(FIXTURES) | $(BUILD)
 	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_packed_mapper.c -o $@
 $(BUILD)/test_data_rx: test_data_rx.c data_rx.c data_rx.h hdlc_rx_tables.h data_slice_tables.h | $(BUILD)
 	$(CC) -O2 -Wall -Wextra test_data_rx.c data_rx.c -o $@

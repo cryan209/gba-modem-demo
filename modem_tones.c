@@ -23,6 +23,7 @@ unsigned dil_selection=4;
 #pragma clang section rodata=""
 #endif
 #include "rrc_tables.h"
+#include "qpsk_fir.h"
 #define STEP(hz) ((uint32_t)(hz) << 19) /* 2^32 / 8192 */
 #define HALF UINT32_C(0x80000000)
 #define PCM_COUNT(n) (((n)*RATE+7999)/8000)
@@ -94,6 +95,7 @@ static int wave(uint32_t *phase, uint32_t step)
 static void reset_shaper(modem_tones_t *s)
 {
     s->symbol_phase=RATE;s->symbol_index=0;
+    s->qpsk_i=s->qpsk_q=s->qpsk_run=0;
     for(unsigned i=0;i<21;i++) s->hist.word[i]=0;
 }
 static unsigned is_info(unsigned stage)
@@ -113,7 +115,7 @@ static unsigned is_digital(unsigned stage)
         stage==MP||stage==MPA||stage==ED||stage==B1D||stage==DATA;
 }
 #if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__) && defined(__clang__)
-__attribute__((minsize,noinline))
+__attribute__((section(".romtext"),minsize,noinline))
 #endif
 void tones_enter(modem_tones_t *s,unsigned stage)
 {
@@ -349,16 +351,24 @@ static int pcm_probe(modem_tones_t *s)
     s->pcm_phase+=8000;
     return s->pcm_value;
 }
-/* Exact G.711 magnitude indexed by the complemented seven-bit label. */
-static const uint16_t ulaw_magnitude[128] GBA_ROM_SYMBOLS={
-    0,8,16,24,32,40,48,56,64,72,80,88,96,104,112,120,
-    132,148,164,180,196,212,228,244,260,276,292,308,324,340,356,372,
-    396,428,460,492,524,556,588,620,652,684,716,748,780,812,844,876,
-    924,988,1052,1116,1180,1244,1308,1372,1436,1500,1564,1628,1692,1756,1820,1884,
-    1980,2108,2236,2364,2492,2620,2748,2876,3004,3132,3260,3388,3516,3644,3772,3900,
-    4092,4348,4604,4860,5116,5372,5628,5884,6140,6396,6652,6908,7164,7420,7676,7932,
-    8316,8828,9340,9852,10364,10876,11388,11900,12412,12924,13436,13948,14460,14972,15484,15996,
-    16764,17788,18812,19836,20860,21884,22908,23932,24956,25980,27004,28028,29052,30076,31100,32124,
+/* Exact signed G.711 linear value, directly indexed by the wire byte. */
+static const int16_t ulaw_linear[256] GBA_ROM_SYMBOLS={
+    -32124,-31100,-30076,-29052,-28028,-27004,-25980,-24956,-23932,-22908,-21884,-20860,-19836,-18812,-17788,-16764,
+    -15996,-15484,-14972,-14460,-13948,-13436,-12924,-12412,-11900,-11388,-10876,-10364,-9852,-9340,-8828,-8316,
+    -7932,-7676,-7420,-7164,-6908,-6652,-6396,-6140,-5884,-5628,-5372,-5116,-4860,-4604,-4348,-4092,
+    -3900,-3772,-3644,-3516,-3388,-3260,-3132,-3004,-2876,-2748,-2620,-2492,-2364,-2236,-2108,-1980,
+    -1884,-1820,-1756,-1692,-1628,-1564,-1500,-1436,-1372,-1308,-1244,-1180,-1116,-1052,-988,-924,
+    -876,-844,-812,-780,-748,-716,-684,-652,-620,-588,-556,-524,-492,-460,-428,-396,
+    -372,-356,-340,-324,-308,-292,-276,-260,-244,-228,-212,-196,-180,-164,-148,-132,
+    -120,-112,-104,-96,-88,-80,-72,-64,-56,-48,-40,-32,-24,-16,-8,0,
+    32124,31100,30076,29052,28028,27004,25980,24956,23932,22908,21884,20860,19836,18812,17788,16764,
+    15996,15484,14972,14460,13948,13436,12924,12412,11900,11388,10876,10364,9852,9340,8828,8316,
+    7932,7676,7420,7164,6908,6652,6396,6140,5884,5628,5372,5116,4860,4604,4348,4092,
+    3900,3772,3644,3516,3388,3260,3132,3004,2876,2748,2620,2492,2364,2236,2108,1980,
+    1884,1820,1756,1692,1628,1564,1500,1436,1372,1308,1244,1180,1116,1052,988,924,
+    876,844,812,780,748,716,684,652,620,588,556,524,492,460,428,396,
+    372,356,340,324,308,292,276,260,244,228,212,196,180,164,148,132,
+    120,112,104,96,88,80,72,64,56,48,40,32,24,16,8,0,
 };
 static int pcm_next(modem_tones_t *s)
 {
@@ -367,9 +377,7 @@ static int pcm_next(modem_tones_t *s)
         uint8_t code=digital_code(s);
         s->source_crc=(s->source_crc^code)*UINT32_C(16777619);s->source_symbols++;
         if(s->stage==DIL)s->dil_crc=(s->dil_crc^code)*UINT32_C(16777619);
-        unsigned u=127-(code&127);
-        int magnitude=ulaw_magnitude[u];
-        int linear=(code&128)?magnitude:-magnitude;
+        int linear=ulaw_linear[code];
         /* Conservative speaker-monitor smoothing (3-tap unity-gain FIR).
          * Keep the source DS0 stream untouched and preserve DIL's dynamic
          * range by allowing all 128 magnitudes before 8-bit quantisation. */
@@ -463,6 +471,22 @@ static void upstream_symbol(modem_tones_t *s,int16_t *re,int16_t *im)
     s->up_crc=(s->up_crc^(uint16_t)*im)*UINT32_C(16777619);
     s->up_symbols++;
 }
+/* Three groups of seven actual symbol signs select exact partial
+ * sums. No transmitter data or finished waveforms are precomputed. */
+static inline int32_t qpsk_sum(const int32_t f[3][128],uint32_t bits)
+{
+    return f[0][bits&127]+f[1][(bits>>7)&127]+f[2][(bits>>14)&127];
+}
+/* Reconstruct the exact packed I/Q history only when leaving a
+ * homogeneous QPSK span. The normal QPSK path carries sign masks. */
+__attribute__((noinline)) static void qpsk_restore(modem_tones_t *s)
+{
+    uint32_t a=s->qpsk_i,b=s->qpsk_q;
+    static const uint32_t iq[4]={0xd2bfd2bf,0xd2bf2d41,0x2d41d2bf,0x2d412d41};
+    for(unsigned k=0;k<21;k++){
+        s->hist.word[k]=iq[(a&1)|((b&1)<<1)];a>>=1;b>>=1;
+    }
+}
 static int shaped_next(modem_tones_t *s)
 {
     unsigned info=is_info(s->stage),n=info?9:21;
@@ -470,6 +494,9 @@ static int shaped_next(modem_tones_t *s)
         s->symbol_phase-=RATE;
         int16_t re,im;
         if(info)info_symbol(s,&re,&im);else upstream_symbol(s,&re,&im);
+        unsigned qpsk=!info&&(re==11585||re==-11585)&&(im==11585||im==-11585);
+        if(s->qpsk_run!=21||!qpsk){
+            if(s->qpsk_run==21)qpsk_restore(s);
         /* Shift newest-first packed complex samples in groups of four.
          * Both filter lengths are 1 modulo four, so no tail is needed. */
 #if defined(__arm__) && !defined(__APPLE__)
@@ -486,11 +513,21 @@ static int shaped_next(modem_tones_t *s)
         for(unsigned j=n-1;j>0;--j)s->hist.word[j]=s->hist.word[j-1];
 #endif
         s->hist.iq[0][0]=re;s->hist.iq[0][1]=im;
+        }
+        if(qpsk){
+            s->qpsk_i=(s->qpsk_i<<1)|(re>0);
+            s->qpsk_q=(s->qpsk_q<<1)|(im>0);
+            if(s->qpsk_run<21)s->qpsk_run++;
+        }else s->qpsk_run=0;
         s->symbol_index++;
     }
     unsigned phase=s->symbol_phase>>7;
     const int16_t *coeff=info?rrc_cc[phase]:rrc_primary[phase];
     int32_t re=0,im=0;
+    if(!info&&s->qpsk_run==21){
+        const int32_t (*f)[128]=qpsk_fir[phase];
+        re=qpsk_sum(f,s->qpsk_i);im=qpsk_sum(f,s->qpsk_q);
+    }else{
 #if defined(__arm__) && !defined(__APPLE__)
     /* Post-index both input streams and unroll three taps;
      * put the coefficient in Rs for ARM7 early multiplier termination. */
@@ -519,6 +556,7 @@ static int shaped_next(modem_tones_t *s)
         re+=s->hist.iq[j+2][0]*k2;im+=s->hist.iq[j+2][1]*k2;
     }
 #endif
+    }
     s->symbol_phase+=info?600:3200;
     uint32_t p=s->phase;
     uint32_t step=info?STEP(s->stage==INFO_A0||s->stage==INFO_A1?2400:1200)

@@ -1355,3 +1355,43 @@ at 31,191 of 32,768 cycles (95.19%), with zero missed deadlines. All
 The polling and both DMA variants also produce identical audio once
 aligned, with zero misses. Physical GBA execution and live telephone
 line interoperability are still unqualified.
+
+## Grouped QPSK lookup-table pulse shaper (v0.26.1)
+
+A single-tap multiply lookup is not necessarily faster on ARM7 because
+external memory waits can cost more than an early-terminating multiply.
+Instead, the primary-channel QPSK filter groups its 21 taps into three
+sets of seven. For each of 64 fractional phases, each group has 128
+possible sign patterns. The table stores the exact signed Q14 partial
+sum for every pattern; the two live 21-bit I/Q sign histories select
+three values each. This replaces 42 multiply-accumulates per sample
+with six table reads and four additions once all 21 history symbols
+are QPSK. Mixed PP/QAM and INFO histories still use the general FIR.
+The packed I/Q history is reconstructed exactly when a QPSK span ends.
+
+The generated table occupies 96 KiB of cartridge ROM, not fast RAM.
+An EWRAM-cached trial was only marginally faster (53.99% average vs
+54.07% ROM before the other changes), so ROM preserves 96 KiB of
+working memory for future receive DSP. Direct signed G.711 and
+byte-wide HDLC CRC-16 lookup tables replace additional arithmetic
+in the digital audio and downstream receive paths.
+
+Measured with the same default negotiated call in mGBA:
+
+| Metric | v0.26.0 | v0.26.1 |
+| --- | ---: | ---: |
+| Upstream TRN mean cycles / 4 samples | 6,082.5 | 4,817.8 |
+| Upstream Ja mean cycles / 4 samples | 5,960.3 | 4,764.2 |
+| CP' mean cycles / 4 samples | 6,983.0 | 5,795.2 |
+| Full call mean DMA batch CPU | 55.80% | 53.84% |
+| Worst DMA batch cycles (32,768 available) | 31,191 | 30,892 |
+| Missed deadlines | 0 | 0 |
+
+Exhaustively verified all 24,576 partial sums, 262,144 randomized
+complex histories and their reconstruction, and 256 signed G.711
+codewords against scalar calculations. Host and ARM still generate
+exactly 144,544 stereo samples with hash `452c4ae7`. All 1,156,666
+overlapping, onset-aligned captured speaker sample values match the
+previous release; the capture start differs by five 32,768-Hz frames.
+There is no change to protocol, pulse shape or sample rate. All three
+audio paths, including CPU polling, meet their deadlines.

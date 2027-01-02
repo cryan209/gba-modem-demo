@@ -23,6 +23,8 @@ typedef struct {
 #endif
     unsigned dil_sp,dil_tp;
     uint8_t dframe[6];
+    uint32_t qpsk_i,qpsk_q;
+    unsigned qpsk_run;
     union {uint32_t word[21];int16_t iq[21][2];} hist;
 } modem_tones_t;
 void tones_reset(modem_tones_t *s);

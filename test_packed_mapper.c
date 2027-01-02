@@ -46,10 +46,30 @@ int main(void)
     for(unsigned code=0;code<256;code++){
         unsigned u=127-(code&127);
         int magnitude=(((u&15)*8+132)<<(u>>4))-132;
-        assert(ulaw_magnitude[u]==magnitude);
+        assert(ulaw_linear[code]==((code&128)?magnitude:-magnitude));
     }
-    puts("All 256 G.711 mu-law codewords: exact lookup magnitudes");
+    puts("All 256 G.711 mu-law codewords: exact signed lookup values");
     modem_tones_t fast={0},slow={0};
+    for(unsigned phase=0;phase<64;phase++){
+        for(unsigned group=0;group<3;group++)for(unsigned pattern=0;pattern<128;pattern++){
+            int32_t sum=0;
+            for(unsigned k=0;k<7;k++)sum+=((pattern>>k)&1?11585:-11585)*rrc_primary[phase][7*group+k];
+            assert(qpsk_fir[phase][group][pattern]==sum);
+        }
+        for(unsigned n=0;n<4096;n++){
+            fast.qpsk_i=random32()&0x1fffff;fast.qpsk_q=random32()&0x1fffff;
+            qpsk_restore(&fast);
+            int32_t i=0,q=0;
+            for(unsigned k=0;k<21;k++){
+                assert(fast.hist.iq[k][0]==((fast.qpsk_i>>k)&1?11585:-11585));
+                assert(fast.hist.iq[k][1]==((fast.qpsk_q>>k)&1?11585:-11585));
+                i+=fast.hist.iq[k][0]*rrc_primary[phase][k];q+=fast.hist.iq[k][1]*rrc_primary[phase][k];
+            }
+            assert(qpsk_sum(qpsk_fir[phase],fast.qpsk_i)==i&&qpsk_sum(qpsk_fir[phase],fast.qpsk_q)==q);
+        }
+    }
+    puts("24576 exact seven-tap partial sums; 262144 randomized complex histories match the scalar FIR and reconstruct exactly");
+
     for(unsigned i=0;i<4096;i++){
         unsigned seed=random32()&0x7fffff;
         for(unsigned b=0;b<64;b++){
