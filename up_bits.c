@@ -3,7 +3,7 @@
 #define UP_QAM_STORAGE __attribute__((section(".romsymbols")))
 #define UP_INVERSE_LINKAGE
 #define COLD __attribute__((section(".romtext"),noinline))
-#define RX_HOT __attribute__((section(".rxhot"),minsize,noinline))
+#define RX_HOT __attribute__((section(".rxhot"),noinline))
 #else
 #define UP_QAM_STORAGE
 #define COLD

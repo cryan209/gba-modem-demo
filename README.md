@@ -1808,3 +1808,30 @@ table instead of duplicating the decoder tables.
   HDLC flag-mask cases are independently exhaustively checked.
   The finite data phase still has a transient decision backlog; this
   does not yet prove sustained arbitrary full-duplex operation.
+
+## Dedicated PCM data path and 1 KiB decision FIFO (v0.35.0)
+
+The stable downstream DATA transmitter now skips the generic training
+stage dispatch and the DIL-specific gain branches. Its clock, live GPC
+mapper, speaker filter and independent full-resolution simulated line
+are unchanged. The downstream receiver inverts each whole 42-bit
+mapping frame using two packed words instead of seven state updates;
+16,384 independently randomized histories and mapping fields match
+a scalar bit-by-bit receiver. The IWRAM upstream decoder is compiled
+for speed rather than minimum instruction size, with the overlay
+capacity and 4 KiB stack reservation unchanged.
+
+* Default DMA/Halt PCM high-water **126 → 110** samples.
+* Default hard-decision high-water **562 → 424** (24.6% lower).
+  The 512-entry decision queue now occupies **1 KiB**, down from
+  2 KiB. All five profiles peak at 430–437 entries and 112–116 PCM
+  samples, without overrun or missed deadlines. The raw sample ring
+  remains 256 samples plus its mirrored guard.
+* DMA/Halt mean 55.08%, worst 97.86% of the 32,768-cycle batch;
+  polled and non-halt DMA builds also complete without deadline
+  misses. Exact source hash `c5a79321`, 1,202,104 aligned speaker
+  values, 6,387 upstream data symbols and 7,168/12,800 payload
+  bytes match the previous call. Both decoder FIFOs drain fully.
+
+The remaining transient hard-decision queue means that a finite
+call is still not proof of indefinitely sustained arbitrary data.

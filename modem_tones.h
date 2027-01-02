@@ -49,6 +49,9 @@ void tones_reset(modem_tones_t *s);
 int8_t tones_next(modem_tones_t *s);
 void tones_enter(modem_tones_t *s,unsigned stage);
 int8_t tones_render(modem_tones_t *s);
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+int8_t tones_data_render(modem_tones_t *s);
+#endif
 extern const uint32_t stage_samples[STAGES];
 extern const char *const stage_name[STAGES];
 #endif

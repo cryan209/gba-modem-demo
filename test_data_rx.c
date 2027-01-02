@@ -80,7 +80,27 @@ static void test(unsigned fault)
     if(!fault)assert(!r.failed&&r.frames==3&&r.bytes==bytes&&r.byte_hash==hash&&r.decoded_bits==nb&&!r.bad_frames);
     else assert(r.failed||r.frames!=3||r.byte_hash!=hash);
 }
+static void check_descramble(void){
+    for(unsigned trial=0;trial<16384;trial++){
+        uint32_t state=random32()&0x7fffff,ref=state;
+        uint8_t labels[7],decoded[7];
+        for(unsigned k=0;k<7;k++)labels[k]=random32()>>26;
+        data_rx_descramble(&state,labels,decoded);
+        for(unsigned k=0;k<7;k++){
+            unsigned expected=0;
+            for(unsigned j=0;j<6;j++){
+                unsigned bit=(labels[k]>>j)&1;
+                expected|=(bit^(ref&1)^((ref>>5)&1))<<j;
+                ref=(ref>>1)|(bit<<22);
+            }
+            assert(decoded[k]==expected);
+        }
+        assert(state==ref);
+    }
+    puts("16384 independent 42-bit GPC receive frames match scalar decode");
+}
 int main(void){
+    uint32_t seed=rng;check_descramble();rng=seed;
     for(unsigned n=0;n<32;n++)for(unsigned f=0;f<=4;f++)test(f);
     puts("32 independent randomized noisy/echoed data calls: 96 HDLC frames exact; 128 corrupted controls rejected");
 }

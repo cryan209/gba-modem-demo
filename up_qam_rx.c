@@ -15,7 +15,7 @@ static const uint32_t (*active_fir)[19]=up_qam_fir;
  * consume only recovered inverse constellation points in a separate queue. */
 #ifndef UP_DECISION_N
 #ifdef GBA_AUDIO_DMA
-#define UP_DECISION_N 1024u
+#define UP_DECISION_N 512u
 #else
 #define UP_DECISION_N 8192u
 #endif

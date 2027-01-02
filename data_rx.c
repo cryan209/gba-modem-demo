@@ -126,23 +126,18 @@ void data_rx_tick(data_rx_t *r){drain(r);if(r->pending_pos==6)drain(r);}
 void data_rx_push(data_rx_t *r,int sample)
 {
     if(r->failed)return;
+    unsigned mode=r->mode;
     if(r->clock>=8192){
         r->clock-=8192;
-        if(r->mode){drain(r);if(r->slot==5)drain(r);}
+        if(mode){drain(r);if(r->slot==5)drain(r);}
         int u=slice(r,sample);
-        if(u<0){r->failed=r->mode?2:1;return;}
+        if(u<0){r->failed=mode?2:1;return;}
         r->labels[r->slot+1]=(uint8_t)u;
-        if(r->mode)r->data_symbols++;else r->symbols++;
+        if(mode)r->data_symbols++;else r->symbols++;
         if(++r->slot==6){
             r->labels[0]=(uint8_t)r->dbits;
-            unsigned reg=r->scrambler;
-            for(unsigned k=0;k<7;k++){
-                unsigned b=r->labels[k];
-                r->pending[k]=b^((reg^(reg>>5))&63);
-                reg=(reg>>6)|(b<<17);
-            }
-            r->scrambler=reg;
-            if(!r->mode){
+            data_rx_descramble(&r->scrambler,r->labels,r->pending);
+            if(!mode){
                 for(unsigned k=0;k<7;k++){
                     if(r->pending[k]==63)r->b1_good+=6;else r->b1_bad+=6;
                 }

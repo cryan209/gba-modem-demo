@@ -423,7 +423,9 @@ static uint8_t digital_code(modem_tones_t *s)
         break;
     }
     case RI:case UP_CPT:case RI_BAR:positive=(s->pcm_slot<3)^(s->stage==RI_BAR);break;
+#if !defined(GBA_NEGOTIATE) || !defined(__arm__) || defined(__APPLE__)
     case DATA:return live_data_code(s);
+#endif
     default:
         if(s->dframe_pos>=6)map_frame(s);
         return s->dframe[s->dframe_pos++];
@@ -736,14 +738,41 @@ static int shaped_next(modem_tones_t *s)
     if(info&&(s->stage==INFO_A0||s->stage==INFO_A1))out+=Q14(28*wave(&s->phase2,STEP(1800)));
     return out;
 }
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+/* The stable DATA lane has no training-stage dispatch or DIL gain branch.
+ * Retain the full resolution, independent simulated line sample. */
+__attribute__((noinline)) int8_t tones_data_render(modem_tones_t *s)
+{
+    s->pos++;
+    if(s->pcm_phase>=RATE){
+        s->pcm_phase-=RATE;
+        unsigned code=live_data_code(s);
+        s->source_crc=(s->source_crc^code)*UINT32_C(16777619);s->source_symbols++;
+        int linear=ulaw_linear[code],prev=s->pcm_prev1;
+        int filtered=(linear+6*prev+s->pcm_prev2)>>3;
+        s->line_value=linear+(prev>>3);
+        s->pcm_prev2=prev;s->pcm_prev1=linear;
+        int mag=filtered<0?-filtered:filtered;
+        int sample=(mag+64)>>7;
+        s->pcm_value=filtered<0?-sample:sample;
+    }
+    s->pcm_phase+=8000;
+    int v=s->pcm_value;
+    if(v>127)v=127;
+    if(v< -128)v= -128;
+    return (int8_t)v;
+}
+#endif
 int8_t tones_render(modem_tones_t *s)
 {
     if(s->stage==DONE)return 0;
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+    if(s->stage==DATA)return tones_data_render(s);
+#endif
     uint32_t p=s->pos++;
     int v=0;
 #if defined(GBA_DUPLEX) && defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
     if(s->stage==UP_DATA)goto primary_data;
-    if(s->stage==DATA)goto digital_data;
 #endif
     switch(s->stage) {
     case DIAL:
@@ -819,9 +848,9 @@ int8_t tones_render(modem_tones_t *s)
     }
     case PCM_L1:case PCM_L2:v=pcm_probe(s);break;
     case SD:case SD_BAR:case TRN1D:case JD:case JD_PRIME:case DIL:
-    case RI:case RI_BAR:case TRN2D:case MP:case MPA:case ED:case B1D:case DATA:
-#if defined(GBA_DUPLEX) && defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
-        digital_data:
+    case RI:case RI_BAR:case TRN2D:case MP:case MPA:case ED:case B1D:
+#if !defined(GBA_NEGOTIATE) || !defined(__arm__) || defined(__APPLE__)
+    case DATA:
 #endif
         v=pcm_next(s);break;
     case UP_B1:case UP_DATA:

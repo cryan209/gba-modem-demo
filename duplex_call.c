@@ -536,7 +536,12 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
 #ifdef GBA_NEGOTIATE
     /* Stable duplex DATA: no phase dispatch until one bearer ends. */
     if(s->t<s->fast_end&&s->stage!=DONE){
-        *left=tones_render(&s->caller.m);*right=tones_render(&s->answer.m);
+        *left=tones_render(&s->caller.m);
+#if defined(__arm__) && !defined(__APPLE__)
+        *right=tones_data_render(&s->answer.m);
+#else
+        *right=tones_render(&s->answer.m);
+#endif
         s->t++;s->overlap_samples++;
         data_rx_push(&s->data,(s->mute&2)?0:s->answer.m.line_value);
         if(s->data.failed){s->data_failed=s->data.failed;s->end=s->t;s->stage=DONE;s->fast_end=0;}
