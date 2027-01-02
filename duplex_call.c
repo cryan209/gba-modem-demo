@@ -116,6 +116,10 @@ void duplex_reset(duplex_call_t *s)
     s->data_active=s->data_mask=s->data_failed=s->cp_mask=s->cp_failed=0;
     s->up_qam_active=0;s->fast_end=0;
 #if defined(__arm__) && !defined(__APPLE__)
+    s->up_qam.dec_read=s->up_qam.dec_write=s->up_qam.dec_peak=0;
+    s->up_qam.bits.work=0;s->up_qam.symbol=0;
+#endif
+#if defined(__arm__) && !defined(__APPLE__)
     up_queue.write=up_queue.read=up_queue.peak=0;
 #endif
     for(unsigned i=0;i<3;i++)s->cp_body[i]=0;
@@ -130,8 +134,10 @@ void duplex_reset(duplex_call_t *s)
     schedule_phase2(s,t);
 #endif
     s->t=0;s->stage=DIAL;s->overlap_samples=0;
+#if !defined(__arm__) || defined(__APPLE__)
     s->source_symbols=0;s->up_symbols=0;
     s->source_crc=d->m.source_crc;s->dil_crc=d->m.dil_crc;s->up_crc=a->m.up_crc;
+#endif
 }
 
 #ifdef GBA_NEGOTIATE
@@ -442,12 +448,16 @@ static inline void up_qualified(duplex_call_t *s)
 }
 #if defined(__arm__) && !defined(__APPLE__)
 up_queue_t up_queue;
+#ifdef GBA_AUDIO_DMA
+extern uint32_t __late_overlay_start[],__late_overlay_end[];
+#define up_queue_pcm ((int16_t *)__late_overlay_start)
+#else
 static int16_t up_queue_pcm[UP_QUEUE_N+19] __attribute__((section(".ewram")));
+#endif
 __attribute__((noinline)) unsigned duplex_drain_up(duplex_call_t *s)
 {
     up_qam_rx_t *r=&s->up_qam;
     unsigned w=up_queue.write;
-    if(r->bits.work)return up_bits_active(&r->bits);
     if(r->symbol==128){
         r->next_q=((stage_samples[UP_B1]+35u)<<5)|10u;r->rot=0;
     }
@@ -469,24 +479,39 @@ __attribute__((noinline)) unsigned duplex_drain_up(duplex_call_t *s)
 }
 
 #endif
+#if defined(__arm__) && !defined(__APPLE__)
+static inline void enqueue_up(duplex_call_t *s){
+    int sample=(s->mute&1)?0:s->caller.m.line_value;
+    unsigned w=up_queue.write,lag=w-up_queue.read;
+    if(lag>=UP_QUEUE_N){up_queue.peak=lag;s->up_qam.failed=1;s->end=s->t;s->stage=DONE;s->fast_end=0;return;}
+    if(sample< -16384||sample>=16384){s->up_qam.failed=1;s->end=s->t;s->stage=DONE;s->fast_end=0;return;}
+    unsigned idx=w&(UP_QUEUE_N-1);int16_t v=(int16_t)(sample>>4);
+    up_queue_pcm[idx]=v;if(idx<19)up_queue_pcm[idx+UP_QUEUE_N]=v;
+    up_queue.write=w+1;
+ }
+#endif
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext")))
+#endif
 __attribute__((noinline)) static void receive_up_qam(duplex_call_t *s)
 {
     unsigned t=s->t-1;
     if(t==s->caller.e[23].start){
+#if defined(__arm__) && !defined(__APPLE__) && defined(GBA_AUDIO_DMA)
+        /* Phase-4 must be over before overwriting its IWRAM code. */
+        if(s->p4.mask!=63||(uintptr_t)__late_overlay_end-(uintptr_t)__late_overlay_start<(UP_QUEUE_N+19)*2){
+            s->up_qam.failed=1;s->end=s->t;s->stage=DONE;return;
+        }
+#endif
         up_qam_init(&s->up_qam);s->up_qam_active=1;
 #if defined(__arm__) && !defined(__APPLE__)
         up_queue.write=up_queue.read=up_queue.peak=0;
 #endif
     }
-    int sample=(s->mute&1)?0:s->caller.m.line_value;
 #if defined(__arm__) && !defined(__APPLE__)
-    unsigned w=up_queue.write,lag=w-up_queue.read;
-    if(lag>=UP_QUEUE_N){up_queue.peak=lag;s->up_qam.failed=1;s->end=s->t;s->stage=DONE;return;}
-    if(sample< -16384||sample>=16384){s->up_qam.failed=1;s->end=s->t;s->stage=DONE;return;}
-    unsigned idx=w&(UP_QUEUE_N-1);int16_t v=(int16_t)(sample>>4);
-    up_queue_pcm[idx]=v;if(idx<19)up_queue_pcm[idx+UP_QUEUE_N]=v;
-    up_queue.write=w+1;
+    enqueue_up(s);
 #else
+    int sample=(s->mute&1)?0:s->caller.m.line_value;
     if(t==s->caller.e[24].start)up_qam_data(&s->up_qam);
     up_qam_push(&s->up_qam,sample);
     up_qualified(s);
@@ -515,7 +540,13 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
         s->t++;s->overlap_samples++;
         data_rx_push(&s->data,(s->mute&2)?0:s->answer.m.line_value);
         if(s->data.failed){s->data_failed=s->data.failed;s->end=s->t;s->stage=DONE;s->fast_end=0;}
-        else receive_up_qam(s);
+        else {
+#if defined(__arm__) && !defined(__APPLE__)
+            enqueue_up(s);
+#else
+            receive_up_qam(s);
+#endif
+        }
         goto stats;
     }
 #endif

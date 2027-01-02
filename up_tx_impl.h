@@ -48,8 +48,8 @@ static inline unsigned tx_field(up_tx_t *t,const uint8_t *source,unsigned bytes,
     t->bitpos+=n;
     return y;
 }
-static inline unsigned tx_point(unsigned index,unsigned rot,uint32_t *p){
-    unsigned i=index*4+rot;*p=tx_iq[i];return tx_label[i];
+static inline unsigned tx_point(unsigned index,unsigned rot,uint16_t *p){
+    unsigned i=index*4+rot;*p=(uint16_t)i;return tx_label[i];
 }
 static TX_HOT unsigned up_tx_tick(up_tx_t *t,const uint8_t *source,unsigned bytes){
     unsigned work=t->work;
@@ -86,7 +86,7 @@ static TX_HOT void up_tx_symbol(up_tx_t *t,unsigned index,int16_t *re,int16_t *i
     unsigned pos=index&7;
     unsigned frame=index>>3;
     if(frame>=t->prepared){t->missed++;*re=*im=0;if(pos==7)t->consumed=frame+1;return;}
-    uint32_t iq=t->iq[frame&(UP_TX_RING-1)][pos];*re=(int16_t)iq;*im=(int16_t)(iq>>16);
+    uint32_t iq=tx_iq[t->iq[frame&(UP_TX_RING-1)][pos]];*re=(int16_t)iq;*im=(int16_t)(iq>>16);
     if(pos==7)t->consumed=frame+1;
 }
 #endif

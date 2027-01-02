@@ -142,3 +142,18 @@ COLD void up_bits_symbol(up_bits_t *r,unsigned i,unsigned q){
 #endif
     }
 }
+
+#if defined(__arm__) && !defined(__APPLE__)
+/* Consume a complete set of hard decisions in one bounded work unit.
+ * The FIFO contains only demodulated indices, never transmitter bits. */
+COLD void up_bits_frame(up_bits_t *r,const uint16_t *codes){
+    unsigned bad=0;
+    for(unsigned i=0;i<8;i++){
+        unsigned code=codes[i];
+        if(code==65535){bad++;continue;}
+        r->points[i]=up_inverse[(code>>6)*40+(code&63)];
+    }
+    r->bad+=bad;
+    if(!r->bad&&!r->trellis_bad)r->work=1;
+}
+#endif

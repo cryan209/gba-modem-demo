@@ -9,6 +9,9 @@ typedef struct {
     unsigned pos;
 #endif
     up_bits_t bits;
+#if defined(__arm__) && !defined(__APPLE__)
+    uint32_t dec_read,dec_write,dec_peak;
+#endif
     /* Host: time in 1/25-sample units. ARM: sample index <<5 | phase. */
     uint32_t next_q,symbol,hash,recent;
     int16_t data_gain[7][2];
@@ -21,6 +24,7 @@ void up_qam_push(up_qam_rx_t *r,int sample);
 extern const uint32_t up_qam_fir[25][19];
 #if defined(__arm__) && !defined(__APPLE__)
 void up_qam_cache(const uint32_t *p);
+unsigned up_qam_drain_decision(up_qam_rx_t *r);
 void up_qam_observe(up_qam_rx_t *r,const int16_t *newest,unsigned frac);
 #endif
 #endif

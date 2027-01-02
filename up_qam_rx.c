@@ -10,6 +10,39 @@
 #if defined(__arm__) && !defined(__APPLE__)
 #define COLD __attribute__((section(".romtext"),noinline))
 static const uint32_t (*active_fir)[19]=up_qam_fir;
+/* Demodulate actual line PCM first; the hard mapper and HDLC parser
+ * consume only recovered constellation indices in a separate queue. */
+#ifndef UP_DECISION_N
+#ifdef GBA_AUDIO_DMA
+#define UP_DECISION_N 4096u
+#else
+#define UP_DECISION_N 8192u
+#endif
+#endif
+static uint16_t decision_fifo[UP_DECISION_N] __attribute__((section(".ewram")));
+#ifdef GBA_AUDIO_DMA
+static inline void queue_decision
+#else
+COLD static void queue_decision
+#endif
+(up_qam_rx_t *r,unsigned code){
+    unsigned w=r->dec_write,lag=w-r->dec_read;
+    if(lag>=UP_DECISION_N){r->failed=3;return;}
+    decision_fifo[w&(UP_DECISION_N-1)]=(uint16_t)code;r->dec_write=w+1;
+}
+__attribute__((noinline)) unsigned up_qam_drain_decision(up_qam_rx_t *r){
+    if(r->bits.work)return up_bits_active(&r->bits);
+    unsigned available=r->dec_write-r->dec_read;
+    if(!available)return 0;
+    if(available>=8&&!(r->dec_read&7)&&!r->bits.pos){
+        up_bits_frame(&r->bits,&decision_fifo[r->dec_read&(UP_DECISION_N-1)]);
+        r->dec_read+=8;return 1;
+    }
+    unsigned code=decision_fifo[r->dec_read++&(UP_DECISION_N-1)];
+    if(code==65535)r->bits.bad++;
+    else up_bits_symbol(&r->bits,code>>6,code&63);
+    return 1;
+}
 COLD void up_qam_cache(const uint32_t *p){active_fir=(const uint32_t (*)[19])p;}
 #else
 #define COLD
@@ -22,7 +55,7 @@ COLD void up_qam_init(up_qam_rx_t *r){
     r->symbol=r->rot=0;
 #if defined(__arm__) && !defined(__APPLE__)
     /* Packed integer sample index and fractional phase, 35/10 for B1. */
-    r->next_q=(35u<<5)|10u;
+    r->next_q=(35u<<5)|10u;r->dec_read=r->dec_write=r->dec_peak=0;
 #else
     r->next_q=DELAY_Q;
 #endif
@@ -40,15 +73,18 @@ COLD void up_qam_data(up_qam_rx_t *r){r->data_q=r->t*25+DELAY_Q;}
  * signed Q; subtracting it yields I. Sample is in the short multiplier. */
 static inline int64_t up_filter(const int16_t *x,const uint32_t *f){
 #if defined(__arm__) && !defined(__APPLE__)
-    uint32_t lo=0,hi=0;unsigned groups=6,v;
+    uint32_t lo=0,hi=0;unsigned groups=3,v;
     __asm__ volatile(
-      "1: ldmia %[f]!,{r4-r6}\n"
+      "1:\n"
+      ".rept 2\n"
+      "ldmia %[f]!,{r4-r6}\n"
       "ldrsh %[v],[%[x]],#-2\n"
       "smlal %[lo],%[hi],r4,%[v]\n"
       "ldrsh %[v],[%[x]],#-2\n"
       "smlal %[lo],%[hi],r5,%[v]\n"
       "ldrsh %[v],[%[x]],#-2\n"
       "smlal %[lo],%[hi],r6,%[v]\n"
+      ".endr\n"
       "subs %[groups],%[groups],#1\n"
       "bne 1b\n"
       "ldr r4,[%[f]]\n"
@@ -114,7 +150,7 @@ COLD static void up_train_symbol(up_qam_rx_t *r,unsigned n,unsigned rot,int i,in
     unsigned ix,iy;int valid=1,re=slice(a,&valid,&ix),im=slice(b,&valid,&iy);
     if(valid&&re==UP_B1_IQ[n][0]&&im==UP_B1_IQ[n][1])r->b1_good++;else r->b1_bad++;
 }
-__attribute__((noinline)) static void up_symbol(up_qam_rx_t *r,int i,int q){
+static inline void up_symbol(up_qam_rx_t *r,int i,int q){
     unsigned n=r->symbol++,rot=r->rot;
     if(++r->rot==7)r->rot=0;
     if(n<128){up_train_symbol(r,n,rot,i,q);return;}
@@ -122,8 +158,15 @@ __attribute__((noinline)) static void up_symbol(up_qam_rx_t *r,int i,int q){
     int a=(i*c-q*s+2048)>>12,b=(i*s+q*c+2048)>>12;
     unsigned ix,iy;int valid=1,re=slice(a,&valid,&ix),im=slice(b,&valid,&iy);
     if(a>-300&&a<300&&b>-300&&b<300){if(++r->silent>=8)r->failed=2;}else r->silent=0;
+#if defined(__arm__) && !defined(__APPLE__)
+    unsigned code=65535;
+    if(valid){r->good++;code=(ix<<6)|iy;}
+    else r->bad++;
+    queue_decision(r,code);
+#else
     if(valid){r->good++;up_bits_symbol(&r->bits,ix,iy);}
     else {r->bad++;r->bits.bad++;}
+#endif
     r->hash=(r->hash^(uint16_t)re)*16777619u;r->hash=(r->hash^(uint16_t)im)*16777619u;
     r->recent=(uint16_t)re|((uint32_t)(uint16_t)im<<16);
 }

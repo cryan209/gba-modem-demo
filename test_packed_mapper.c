@@ -6,6 +6,7 @@
 #include "modem_tones.c"
 static uint32_t rnd=0xe0d27aa1;
 static uint32_t random32(void){rnd=rnd*1664525u+1013904223u;return rnd;}
+static unsigned reverse23(unsigned x){unsigned v=0;for(unsigned i=0;i<23;i++){v=(v<<1)|(x&1);x>>=1;}return v;}
 static unsigned slow_scramble(unsigned *reg,unsigned b)
 {
     unsigned q=(b^(*reg>>22)^(*reg>>17))&1;
@@ -98,9 +99,9 @@ int main(void)
     for(unsigned i=0;i<4096;i++){
         unsigned seed=random32()&0x7fffff;
         for(unsigned b=0;b<64;b++){
-            fast.scrambler=seed;unsigned reg=seed,out=0;
+            fast.scrambler=reverse23(seed);unsigned reg=seed,out=0;
             for(unsigned n=0;n<6;n++)out|=slow_scramble(&reg,(b>>n)&1)<<n;
-            assert(gpc6(&fast,b)==out&&fast.scrambler==reg);
+            assert(gpc6(&fast,b)==out&&fast.scrambler==reverse23(reg));
         }
     }
     const unsigned modes[]={TRN2D,MP,MPA,ED,B1D,DATA};
@@ -108,13 +109,21 @@ int main(void)
         for(unsigned st=0;st<sizeof modes/sizeof *modes;st++){
             fast.stage=modes[st];fast.scrambler=random32()&0x7fffff;fast.sign=random32()>>31;
             fast.msg_pos=6*(random32()%(MP_BITS_N/6));fast.flag_pos=6*(random32()%(DATA_PAYLOAD_BITS/6-7));if(fast.stage==DATA)fast.msg_pos=fast.flag_pos/6;
-            slow=fast;
+            slow=fast;slow.scrambler=reverse23(fast.scrambler);
             map_frame(&fast);slow_frame(&slow);
-            assert(fast.scrambler==slow.scrambler&&fast.sign==slow.sign&&
+            assert(fast.scrambler==reverse23(slow.scrambler)&&fast.sign==slow.sign&&
                    fast.msg_pos==slow.msg_pos&&fast.flag_pos==slow.flag_pos&&
                    !memcmp(fast.dframe,slow.dframe,6)&&fast.dframe_pos==slow.dframe_pos);
         }
     }
+    for(unsigned i=0;i<32768;i++){
+        fast.stage=DATA;fast.scrambler=random32()&0x7fffff;fast.sign=random32()>>31;
+        fast.flag_pos=6*(random32()%(DATA_PAYLOAD_BITS/6-7));fast.msg_pos=fast.flag_pos/6;fast.dframe_pos=6;
+        slow=fast;map_frame(&slow);
+        for(unsigned k=0;k<6;k++)assert(live_data_code(&fast)==slow.dframe[k]);
+        assert(fast.scrambler==slow.scrambler&&fast.sign==slow.sign&&fast.flag_pos==slow.flag_pos&&fast.msg_pos==slow.msg_pos);
+    }
+    puts("32768 streaming DATA frames / 196608 actual codewords equal whole-frame mapping");
     puts("262144 randomized six-bit GPC groups; 98304 mapper frames / 589824 codewords match scalar reference");
     return 0;
 }

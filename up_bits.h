@@ -22,6 +22,7 @@ unsigned up_bits_step(up_bits_t *r);
 #if defined(__arm__) && !defined(__APPLE__)
 extern unsigned (*up_bits_active)(up_bits_t *);
 void up_bits_cache(const uint32_t *p);
+void up_bits_frame(up_bits_t *r,const uint16_t *codes);
 #endif
 void up_bits_symbol(up_bits_t *r,unsigned i,unsigned q);
 #endif

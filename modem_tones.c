@@ -39,7 +39,7 @@ unsigned dil_selection=4;
 #include "probe_lut.h"
 #include "info_fir.h"
 #if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
-extern uint32_t __training_overlay_start[],__training_overlay_end[],__training_overlay_load[];
+extern uint32_t __training_overlay_start[],__training_overlay_end[],__training_overlay_load[],__late_overlay_end[];
 extern uint32_t __up_tx_code_start[],__up_tx_code_end[],__up_rx_code_start[],__up_rx_code_end[];
 void up_bits_cache(const uint32_t *p);
 static unsigned (*active_tx_tick)(up_tx_t *,const uint8_t *,unsigned)=up_tx_tick;
@@ -58,7 +58,7 @@ __attribute__((section(".romtext"),noinline)) void tones_overlay_reset(void)
 __attribute__((section(".romtext"),noinline)) unsigned tones_overlay_code_addr(void){return (unsigned)(uintptr_t)__up_tx_code_start;}
 __attribute__((section(".romtext"),noinline)) unsigned tones_overlay_capacity(void)
 {
-    return (unsigned)(__training_overlay_end-__training_overlay_start);
+    return (unsigned)(__late_overlay_end-__training_overlay_start);
 }
 __attribute__((section(".romtext"),noinline)) void tones_overlay_begin_data(void)
 {
@@ -73,7 +73,7 @@ __attribute__((section(".romtext"),noinline)) void tones_overlay_tick(void)
     unsigned fir_words=coeff_words+sizeof(up_qam_fir)/4;
     unsigned tx_words=fir_words+(__up_tx_code_end-__up_tx_code_start);
     unsigned data_words=tx_words+(__up_rx_code_end-__up_rx_code_start);
-    unsigned limit=restoring?capacity:data_words;
+    unsigned limit=restoring?(unsigned)(__late_overlay_end-__training_overlay_start):data_words;
     if(capacity<data_words){tones_overlay_state=0;return;}
     unsigned p=tones_overlay_words,end=p+8;if(end>limit)end=limit;
     typedef uint32_t alias_word __attribute__((may_alias));
@@ -262,22 +262,30 @@ static unsigned fsk_bit(unsigned bit, const uint8_t *message)
  * and two-magnitude training profile use no spectral shaping (Sr=0). */
 static unsigned gpc(modem_tones_t *s,unsigned bit)
 {
-    unsigned b=bit^(((s->scrambler>>22)^(s->scrambler>>17))&1u);
-    s->scrambler=((s->scrambler<<1)|b)&0x7fffff;
+    unsigned b=bit^((s->scrambler^(s->scrambler>>5))&1u);
+    s->scrambler=(s->scrambler>>1)|(b<<22);
     return b;
 }
-/* The chronological six-bit group is LSB-first. GPC feedback taps
+/* Shift register is chronological, oldest bit at bit zero.
+ * The chronological six-bit group is LSB-first. GPC feedback taps
  * 23 and 18 are sufficiently far back that all six can be computed
  * in parallel from the old register. */
-const uint8_t baud_reverse6[64]={0,32,16,48,8,40,24,56,4,36,20,52,12,44,28,60,2,34,18,50,10,42,26,58,6,38,22,54,14,46,30,62,1,33,17,49,9,41,25,57,5,37,21,53,13,45,29,61,3,35,19,51,11,43,27,59,7,39,23,55,15,47,31,63};
+const uint8_t baud_reverse6[64] GBA_ROM_SYMBOLS={0,32,16,48,8,40,24,56,4,36,20,52,12,44,28,60,2,34,18,50,10,42,26,58,6,38,22,54,14,46,30,62,1,33,17,49,9,41,25,57,5,37,21,53,13,45,29,61,3,35,19,51,11,43,27,59,7,39,23,55,15,47,31,63};
 static unsigned gpc6(modem_tones_t *s,unsigned bits)
 {
     unsigned reg=s->scrambler;
-    unsigned b=bits^baud_reverse6[((reg>>17)^(reg>>12))&63];
-    s->scrambler=((reg<<6)|baud_reverse6[b])&0x7fffff;
+    unsigned b=bits^((reg^(reg>>5))&63);
+    s->scrambler=(reg>>6)|(b<<17);
     return b;
 }
 _Static_assert(MP_BITS_N%6==0 && MPA_BITS_N==MP_BITS_N,"MP must use complete six-bit groups");
+static inline unsigned data_group(modem_tones_t *s){
+    unsigned b=(0x7e7e>>(s->flag_pos&7))&63;
+#ifdef GBA_NEGOTIATE
+    if(s->flag_pos+6<=DATA_PAYLOAD_BITS)b=data_payload[s->msg_pos++];
+#endif
+    s->flag_pos+=6;return b;
+}
 static unsigned mapper_group(modem_tones_t *s)
 {
     if(s->stage==MP||s->stage==MPA){
@@ -287,18 +295,16 @@ static unsigned mapper_group(modem_tones_t *s)
         s->msg_pos+=6;if(s->msg_pos==MP_BITS_N)s->msg_pos=0;
         return b;
     }
-    if(s->stage==DATA){
-        unsigned b=(0x7e7e>>(s->flag_pos&7))&63;
-#ifdef GBA_NEGOTIATE
-        if(s->flag_pos+6<=DATA_PAYLOAD_BITS){
-            b=data_payload[s->msg_pos++];
-        }
-#endif
-        s->flag_pos+=6;
-        return b;
-    }
+    if(s->stage==DATA)return data_group(s);
     return s->stage==ED?0:63;
 }
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__) && defined(__clang__)
+#ifdef GBA_AUDIO_DMA
+__attribute__((minsize,noinline))
+#else
+__attribute__((noinline))
+#endif
+#endif
 static void map_frame(modem_tones_t *s)
 {
 #ifdef GBA_NEGOTIATE
@@ -306,11 +312,14 @@ static void map_frame(modem_tones_t *s)
         static const uint8_t b1[7]={63,63,63,63,63,63,63};
         const uint8_t *p=s->stage==B1D?b1:data_payload+s->msg_pos;
         unsigned reg=s->scrambler,sign=s->sign;
-        unsigned diff=p[0]^baud_reverse6[((reg>>17)^(reg>>12))&63];
-        reg=((reg<<6)|baud_reverse6[diff])&0x7fffff;
+        unsigned diff=p[0]^((reg^(reg>>5))&63);
+        reg=(reg>>6)|(diff<<17);
+#if defined(__clang__) && defined(__arm__) && !defined(__APPLE__) && !defined(GBA_AUDIO_DMA)
+#pragma clang loop unroll(disable)
+#endif
         for(unsigned i=0;i<6;i++){
-            unsigned q=p[i+1]^baud_reverse6[((reg>>17)^(reg>>12))&63];
-            reg=((reg<<6)|baud_reverse6[q])&0x7fffff;
+            unsigned q=p[i+1]^((reg^(reg>>5))&63);
+            reg=(reg>>6)|(q<<17);
             sign^=(diff>>i)&1;s->dframe[i]=(uint8_t)((sign?128:0)|(39+q));
         }
         s->scrambler=reg;s->sign=sign;if(s->stage==DATA){s->msg_pos+=7;s->flag_pos+=42;}s->dframe_pos=0;
@@ -320,6 +329,9 @@ static void map_frame(modem_tones_t *s)
     unsigned diff=gpc6(s,mapper_group(s));
     unsigned data=s->stage==B1D||s->stage==DATA;
     unsigned labels=data?0:gpc6(s,mapper_group(s));
+#if defined(__clang__) && defined(__arm__) && !defined(__APPLE__) && !defined(GBA_AUDIO_DMA)
+#pragma clang loop unroll(disable)
+#endif
     for(unsigned i=0;i<6;i++){
         s->sign^=(diff>>i)&1;
         unsigned u=data?88-gpc6(s,mapper_group(s)):((labels>>i)&1?72:88);
@@ -347,6 +359,18 @@ static uint8_t dil_alt_code(modem_tones_t *s)
     return dil_selection==3?courier_dil_gain[code]:code;
 }
 #endif
+/* Smooth the data-mode cost: scramble sign bits once at the frame
+ * boundary, then just one six-bit magnitude label per DS0. The wire
+ * sequence and GPC history are identical to the whole-frame mapper. */
+static inline uint8_t live_data_code(modem_tones_t *s){
+    if(s->dframe_pos>=6){
+        s->dframe[0]=(uint8_t)gpc6(s,data_group(s));
+        s->dframe_pos=0;
+    }
+    unsigned q=gpc6(s,data_group(s)),pos=s->dframe_pos++;
+    s->sign^=(s->dframe[0]>>pos)&1;
+    return (uint8_t)((s->sign?128:0)|(39+q));
+}
 static uint8_t digital_code(modem_tones_t *s)
 {
     unsigned u=80,positive=0;
@@ -399,6 +423,7 @@ static uint8_t digital_code(modem_tones_t *s)
         break;
     }
     case RI:case UP_CPT:case RI_BAR:positive=(s->pcm_slot<3)^(s->stage==RI_BAR);break;
+    case DATA:return live_data_code(s);
     default:
         if(s->dframe_pos>=6)map_frame(s);
         return s->dframe[s->dframe_pos++];

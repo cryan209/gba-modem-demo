@@ -27,7 +27,9 @@ typedef struct {
     call_lane_t caller,answer;
     uint32_t t,end,overlap_samples;
     unsigned stage;
+#if !defined(__arm__) || defined(__APPLE__)
     uint32_t source_symbols,source_crc,up_symbols,up_crc,dil_crc;
+#endif
     v21_rx_t rx_low,rx_high;
 #ifdef GBA_NEGOTIATE
     union {answer_tone_rx_t tone;info_rx_t info[2];phase4_rx_t p4;}; /* V.8, INFO, Phase 4 do not overlap */
@@ -57,7 +59,7 @@ typedef struct {
 } duplex_call_t;
 #if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
 #ifdef GBA_AUDIO_DMA
-#define UP_QUEUE_N 16384u
+#define UP_QUEUE_N 256u
 #else
 #define UP_QUEUE_N 32768u
 #endif

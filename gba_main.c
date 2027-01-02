@@ -62,10 +62,11 @@ static __attribute__((section(".romtext"),noinline)) void dma_arm(unsigned bank)
 #else
 #define DMA_WAKE_BIT DMA1_BIT
 #endif
-static __attribute__((section(".romtext"),noinline)) void dma_wait(unsigned active) {
+static __attribute__((section(".romtext"),noinline)) void dma_wait(unsigned active,uint16_t batch_began) {
     unsigned calls=0,cycles=0;
     while((IF&FIFO_DMA_BITS)!=FIFO_DMA_BITS) {
-        if(!(IF&DMA_WAKE_BIT)) {
+        /* Near the deadline, poll instead of entering BIOS across a DMA edge. */
+        if(!(IF&DMA_WAKE_BIT)&&(uint16_t)(TM2D-batch_began)<31000) {
             uint16_t before=TM2D;
             __asm__ volatile("swi 0x020000" ::: "r0","r1","r2","r3","cc","memory");
             cycles+=(uint16_t)(TM2D-before);calls++;
@@ -121,6 +122,7 @@ typedef struct {
     uint32_t up_bits_frames,up_bits_bytes,up_bits_bad,up_bits_trellis_bad,up_bits_flags,up_bits_hash,up_bits_recent;
     uint32_t up_hdlc_frames,up_hdlc_bytes,up_hdlc_bad,up_hdlc_hash,up_hdlc_logged;
     uint32_t up_tx_prepared,up_tx_missed,overlay_code_source;
+    uint32_t up_dec_peak,up_dec_pending;
 #endif
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
@@ -136,6 +138,9 @@ static demo_t tones;
 static unsigned meter_left,meter_right,meter_blocks,meter_cycles;
 static unsigned shown_left,shown_right,shown_cpu,shown_pct;
 static unsigned panel_pending,receiver_pending;
+#ifdef GBA_NEGOTIATE
+static unsigned tx_prepared_done;
+#endif
 static unsigned name_stage[2],name_pos[2],name_row[2];
 
 #endif
@@ -329,6 +334,7 @@ __attribute__((section(".romtext"),noinline)) static void receiver_panel_update(
         DEBUG.up_bits_frames=tones.up_qam.bits.frames;DEBUG.up_bits_bytes=tones.up_qam.bits.bytes;DEBUG.up_bits_bad=tones.up_qam.bits.bad;DEBUG.up_bits_trellis_bad=tones.up_qam.bits.trellis_bad;DEBUG.up_bits_flags=tones.up_qam.bits.flags;DEBUG.up_bits_hash=tones.up_qam.bits.hash;DEBUG.up_bits_recent=tones.up_qam.bits.recent;
         DEBUG.up_hdlc_frames=tones.up_qam.bits.hdlc.frames;DEBUG.up_hdlc_bytes=tones.up_qam.bits.hdlc.bytes;DEBUG.up_hdlc_bad=tones.up_qam.bits.hdlc.bad;DEBUG.up_hdlc_hash=tones.up_qam.bits.hdlc.hash;
         DEBUG.up_tx_prepared=tones_up_prepared();DEBUG.up_tx_missed=tones_up_missed();
+        DEBUG.up_dec_peak=tones.up_qam.dec_peak;DEBUG.up_dec_pending=tones.up_qam.dec_write-tones.up_qam.dec_read;
     }else {DEBUG.up_hdlc_frames=DEBUG.up_hdlc_bytes=DEBUG.up_hdlc_bad=DEBUG.up_hdlc_hash=0;DEBUG.up_bits_frames=DEBUG.up_bits_bytes=DEBUG.up_bits_bad=DEBUG.up_bits_trellis_bad=DEBUG.up_bits_flags=DEBUG.up_bits_hash=DEBUG.up_bits_recent=0;DEBUG.up_b1_good=DEBUG.up_b1_bad=DEBUG.up_good=DEBUG.up_bad=DEBUG.up_hash=DEBUG.up_recent=DEBUG.up_failed=DEBUG.up_queue_peak=DEBUG.up_pending=0;}
     for(unsigned k=0;k<3;k++)DEBUG.cp_body[k]=tones.cp_body[k];
     DEBUG.ja_frames=tones.ja_frames;DEBUG.ja_bad=tones.ja_bad;DEBUG.ja_hash=tones.ja_hash;PAL[151]=tones.ja_frames?LIT_L:DIM;
@@ -572,6 +578,9 @@ static void reset(void)
 #ifdef GBA_DUPLEX
     meter_left=meter_right=meter_blocks=meter_cycles=0;
     shown_left=shown_right=shown_cpu=shown_pct=0;panel_pending=2;receiver_pending=1;
+#ifdef GBA_NEGOTIATE
+    tx_prepared_done=0;
+#endif
     name_stage[0]=name_stage[1]=STAGES+1;name_pos[0]=name_pos[1]=name_row[0]=name_row[1]=0;
 
 #endif
@@ -629,7 +638,7 @@ static UI_COLD unsigned log_scan(void)
     unsigned tx=DEBUG.logged_tx_frames;
     if(tones.data_active&&tones.data.mode&&tx<50&&tx<=ui.rx[9]){
         unsigned pos=tones.answer.m.flag_pos;
-        if(tones.answer.m.stage==DATA&&tones.answer.m.dframe_pos<6&&pos>=42)pos-=42;
+        if(tones.answer.m.stage==DATA&&tones.answer.m.dframe_pos<6){unsigned partial=6+6*tones.answer.m.dframe_pos;if(pos>=partial)pos-=partial;}
         if(pos>=tx_frame_end[tx]){event(4,tx,tx_frame_tail[tx]);DEBUG.logged_tx_frames=tx+1;return 1;}
     }
     unsigned f[16]={tones.rx_low.ci,tones.rx_low.cm,tones.rx_high.jm,tones.rx_low.cj,
@@ -942,8 +951,12 @@ void gba_main(void)
         /* The brief Sd/Sd-bar overlap shares the primary TX and sync RX
          * budget. Leave the panel/log pending until that boundary passes. */
         if(tones.stage==SD||tones.stage==SD_BAR
+#if defined(GBA_AUDIO_DMA)
+            ||(tones.stage!=DONE&&up_queue.write-up_queue.read>96)
+#endif
 #ifndef GBA_AUDIO_DMA
             ||tones.stage==UP_CPT||tones.stage==UP_CP||tones.stage==UP_CPA
+            ||tones.stage==UP_B1||tones.stage==B1D||(tones.stage==UP_DATA&&tones.caller.m.pos<256)
 #endif
             ){}
         else if(panel_pending&&(uint16_t)(TM2D-began)<6100){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
@@ -960,9 +973,13 @@ void gba_main(void)
         else if(ui.pending&&(uint16_t)(TM2D-began)<3800){ui.pending=log_scan();}
         else if(ui.page&&(uint16_t)(TM2D-began)<2300)aux_step();
 #endif
-        else if((uint16_t)(TM2D-began)<
+        else if(
+#ifdef GBA_NEGOTIATE
+            !(tones.t<tones.fast_end&&name_stage[0]==UP_DATA&&name_stage[1]==DATA&&name_pos[0]>=18&&name_pos[1]>=18)&&
+#endif
+            (uint16_t)(TM2D-began)<
 #if defined(GBA_NEGOTIATE) && !defined(GBA_AUDIO_DMA)
-            6500
+            6200
 #else
             6200
 #endif
@@ -973,10 +990,16 @@ void gba_main(void)
         if(lag>up_queue.peak)up_queue.peak=lag;
 #endif
 #if defined(GBA_NEGOTIATE) && !defined(GBA_AUDIO_DMA)
-        if(tones.stage!=DONE)
+        if(tones.stage!=DONE&&!tx_prepared_done){
             while((uint16_t)(TM2D-began)<4700&&tones_prep_up(&tones.caller.m)){}
-        while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-began)<(tones.up_qam.symbol>=128&&tones.up_qam.bits.work<5?6450:6000)&&tones.stage!=DONE)
+            tx_prepared_done=tones_up_prepared()>=UP_DATA_N/8;
+        }
+        while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-began)<((tones.up_qam.symbol>=88&&tones.up_qam.symbol<92)?4000:5800)&&tones.stage!=DONE)
             if(!duplex_drain_up(&tones))break;
+        unsigned dlag=tones.up_qam.dec_write-tones.up_qam.dec_read;
+        if(dlag>tones.up_qam.dec_peak)tones.up_qam.dec_peak=dlag;
+        while((uint16_t)(TM2D-began)<(tones.up_qam.bits.work<5?5900:5700)&&tones.stage!=DONE)
+            if(!up_qam_drain_decision(&tones.up_qam))break;
 #endif
         uint32_t elapsed=(uint16_t)(TM2D-began);
 #ifdef GBA_DUPLEX
@@ -988,14 +1011,20 @@ void gba_main(void)
 #ifdef GBA_NEGOTIATE
         /* DMA owns the actual 16-sample deadline. Use leftover batch
          * time to demodulate the queued upstream waveform, after audio. */
-        if(tones.stage!=DONE&&(up_queue.read!=up_queue.write||
+        if(tones.stage!=DONE&&(up_queue.read!=up_queue.write||tones.up_qam.dec_read!=tones.up_qam.dec_write||tones.up_qam.bits.work||
             tones.caller.m.stage<=CJ||tones.caller.m.stage==CI||tones.caller.m.stage==UP_B1||tones.caller.m.stage==UP_DATA)){
             unsigned drain_start=TM2D;
-            if(tones.caller.m.stage<=CJ||tones.caller.m.stage==CI||tones.caller.m.stage==UP_B1||tones.caller.m.stage==UP_DATA)
+            if(!tx_prepared_done&&(tones.caller.m.stage<=CJ||tones.caller.m.stage==CI||tones.caller.m.stage==UP_B1||tones.caller.m.stage==UP_DATA)){
                 while((uint16_t)(TM2D-batch_began)<(tones.caller.m.stage==UP_B1||tones.caller.m.stage==UP_DATA?29900:28000)&&tones_prep_up(&tones.caller.m)){}
-            if((name_pos[0]<18||name_pos[1]<18)&&(uint16_t)(TM2D-batch_began)<28600)signal_update();
-            while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-batch_began)<(tones.up_qam.symbol>=128&&tones.up_qam.bits.work<5?31000:29900)&&tones.stage!=DONE)
+                tx_prepared_done=tones_up_prepared()>=UP_DATA_N/8;
+            }
+            if(up_queue.write-up_queue.read<=96&&(name_pos[0]<18||name_pos[1]<18)&&(uint16_t)(TM2D-batch_began)<28600)signal_update();
+            while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-batch_began)<((tones.up_qam.symbol<88||tones.up_qam.symbol>=92)?31000:29900)&&tones.stage!=DONE)
                 if(!duplex_drain_up(&tones))break;
+            unsigned dlag=tones.up_qam.dec_write-tones.up_qam.dec_read;
+            if(dlag>tones.up_qam.dec_peak)tones.up_qam.dec_peak=dlag;
+            while((uint16_t)(TM2D-batch_began)<(tones.up_qam.bits.work<5?31000:29900)&&tones.stage!=DONE)
+                if(!up_qam_drain_decision(&tones.up_qam))break;
             unsigned used=(uint16_t)(TM2D-drain_start);
             meter_cycles+=used;sum_cycles+=used;
         }
@@ -1030,7 +1059,7 @@ void gba_main(void)
          * record the missed hardware deadline. Both channels share timer 0. */
         if(IF&FIFO_DMA_BITS) DEBUG.deadline_misses++;
 #ifdef GBA_DMA_HALT
-        dma_wait(active_blocks);
+        dma_wait(active_blocks,batch_began);
 #else
         while((IF&FIFO_DMA_BITS)!=FIFO_DMA_BITS) {}
 #endif

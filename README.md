@@ -1695,3 +1695,49 @@ odd-lattice TX filter with a common rounded amplitude scale changed
 the monitor waveform and was not a sufficiently compelling speed
 gain. The released version retains the original exact fixed-point
 pulse shaper and 19-tap receiver.
+
+## Small upstream PCM ring (v0.32.0)
+
+The default DMA build now demodulates the upstream line in two stages.
+The unchanged 19-tap inverse FIR and constellation slicer consume PCM
+first; the inverse shell/trellis mapper and HDLC receiver consume the
+resulting hard decisions separately. These are received constellation
+indices, not the transmitted data.
+
+* The PCM ring is **256 signed 16-bit samples (512 bytes)** plus a
+  19-sample mirrored guard (38 bytes), held in reclaimed IWRAM after
+  the final Phase 4 messages are received. That is a 98.4% reduction
+  in ring capacity from the previous 32 KiB allocation. The original
+  training and Phase 4 code is restored on redial.
+* A separate 4,096-entry 16-bit decision FIFO (8 KiB EWRAM) absorbs
+  the slower inverse mapper/HDLC work. The line front end keeps up
+  over the finite clean-line call, but the complete receiver is not
+  yet a sustained real-time data pump.
+* The 16 KiB transmit ring holds compact constellation indices rather
+  than full I/Q pairs. All 800 upstream mapping frames are generated
+  on-device from the payload during the earlier call phases; actual
+  baseband samples are still synthesized during transmission.
+* The downstream GPC groups are generated six bits at a time and
+  downstream magnitude mapping is spread across individual DS0
+  codewords. Randomized and streaming tests verify the original
+  codewords exactly. PCM observation takes priority over optional
+  screen updates when the input queue grows.
+* The FIFO-polled fallback retains its 32,768-sample PCM ring and
+  8,192-entry decision FIFO because it has less scheduling headroom.
+
+The DMA Halt path polls near a refill deadline instead of entering the
+BIOS across a DMA completion edge; the actual speaker waveform is
+compared sample-for-sample against both the continuously polled and
+non-Halt DMA paths, independently of the source checksum.
+
+Measured in mGBA: default PCM peak 182 samples (~22 ms); all five live
+profiles peak at 176–182 samples and 3,347–3,363 queued decisions.
+The default completed the receive pipeline about 0.24 s after active
+audio, with every byte correct: 7,168 upstream and 12,800 downstream.
+DMA/Halt averaged 57.55% of the batch cycle budget and peaked at
+98.38%, with zero missed deadlines. The polling fallback peaked at
+16,472 samples and 6,379 decisions. All paths produced the same
+150,278 stereo source frames (hash `c5a79321`) and 1,202,750 aligned
+speaker sample values. Redial restored all 2,204 overlaid words; five
+live UI profiles, receiver-mute controls, standalone tone profiles,
+comparison ROM, and V.32bis live ROM passed their regression tests.

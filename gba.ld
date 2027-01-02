@@ -16,6 +16,12 @@ SECTIONS {
     *duplex_call.o(.text.receive_cp .text.receive_down .text.receive_info)
     *v21_rx.o(.text.v21_rx_push)
     . = ALIGN(4); __training_overlay_end = .;
+    /* Phase 4 RX is dead before upstream B1 begins. Reuse its code
+       for the small upstream line ring, restore it on redial. */
+    __late_overlay_start = .;
+    *phase4_rx.o(.text*) *duplex_call.o(.text.receive_p4)
+    . = MAX(., __late_overlay_start + (DEFINED(tones_overlay_state) ? 552 : 0));
+    . = ALIGN(4); __late_overlay_end = .;
     *(.text*) *(.rodata*) *(.data*) . = ALIGN(4); __iwram_end = .;
   } > IWRAM
   __iwram_load = LOADADDR(.iwram);
