@@ -3,8 +3,11 @@
 #include "duplex_call.h"
 #include "protocol_fixture.h"
 #ifdef GBA_NEGOTIATE
+#define CALL_TAIL_MS 1800
 #include "data_payload.h"
 #include "dil_profiles.h"
+#else
+#define CALL_TAIL_MS 500
 #endif
 static uint32_t add(call_lane_t *lane,unsigned stage,uint32_t at,uint32_t duration)
 {
@@ -79,7 +82,9 @@ static void schedule_phase2(duplex_call_t *s,uint32_t t)
     t=d_end>a_end?d_end:a_end;
     d_end=D(ED,t);d_end=D(B1D,d_end);d_end=D(DATA,d_end);
     a_end=A(UP_E,t);a_end=A(UP_B1,a_end);a_end=A(UP_DATA,a_end);
-    s->end=(a_end>d_end?a_end:d_end)+MS(500);
+    /* The negotiated receiver drains queued decisions during the
+     * quiet tail; the scripted source keeps its original 500 ms. */
+    s->end=(a_end>d_end?a_end:d_end)+MS(CALL_TAIL_MS);
 }
 
 
@@ -442,6 +447,7 @@ __attribute__((noinline)) unsigned duplex_drain_up(duplex_call_t *s)
 {
     up_qam_rx_t *r=&s->up_qam;
     unsigned w=up_queue.write;
+    if(r->bits.work)return up_bits_step(&r->bits);
     if(r->symbol==128){
         r->next_q=stage_samples[UP_B1]*25+865;r->rot=0;
     }
@@ -516,7 +522,7 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
     if(a&&d)s->stage=s->caller.m.stage>s->answer.m.stage?s->caller.m.stage:s->answer.m.stage;
     else if(a)s->stage=s->caller.m.stage;
     else if(d)s->stage=s->answer.m.stage;
-    else if(s->t>s->end-MS(500))s->stage=CONNECTED;
+    else if(s->t>s->end-MS(CALL_TAIL_MS))s->stage=CONNECTED;
     if(s->t>s->caller.e[1].end){
 #ifdef GBA_NEGOTIATE
         if(s->t<=s->v8_end)negotiate(s,*left,*right);

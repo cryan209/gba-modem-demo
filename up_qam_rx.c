@@ -18,6 +18,7 @@ COLD void up_qam_cache(const uint32_t *p){active_fir=(const uint32_t (*)[19])p;}
 #define B1_N 128u
 #define DELAY_Q 865u
 COLD void up_qam_init(up_qam_rx_t *r){
+    up_bits_init(&r->bits);
     r->symbol=r->rot=0;r->next_q=DELAY_Q;
 #if !defined(__arm__) || defined(__APPLE__)
     r->t=r->data_q=r->pos=0;
@@ -77,11 +78,12 @@ COLD static void fit(up_qam_rx_t *r,unsigned n,int i,int q){
     }
 }
 static const int16_t axis[20] UP_QAM_STORAGE={596,1789,2982,4175,5368,6561,7754,8947,10140,11333,12526,13719,14912,16105,17298,18491,19684,20876,22069,23262};
-static int slice(int v,int *valid){
+static int slice(int v,int *valid,unsigned *index){
     unsigned mag=v<0?-v:v,k=(mag*55u)>>16;
     if(k>=20){*valid=0;k=19;}
     int level=axis[k],err=(int)mag-level;
     if(err< -596||err>596)*valid=0;
+    *index=v<0?19-k:20+k;
     return v<0?-level:level;
 }
 COLD static void up_train_symbol(up_qam_rx_t *r,unsigned n,unsigned rot,int i,int q){
@@ -103,7 +105,7 @@ COLD static void up_train_symbol(up_qam_rx_t *r,unsigned n,unsigned rot,int i,in
     int c=up_qam_rot[0][rot][0],s=up_qam_rot[0][rot][1];
     int x=(i*c+q*s)>>14,y=(q*c-i*s)>>14;
     int a=(x*r->inv_i-y*r->inv_q+2048)>>12,b=(y*r->inv_i+x*r->inv_q+2048)>>12;
-    int valid=1,re=slice(a,&valid),im=slice(b,&valid);
+    unsigned ix,iy;int valid=1,re=slice(a,&valid,&ix),im=slice(b,&valid,&iy);
     if(valid&&re==UP_B1_IQ[n][0]&&im==UP_B1_IQ[n][1])r->b1_good++;else r->b1_bad++;
 }
 __attribute__((noinline)) static void up_symbol(up_qam_rx_t *r,int i,int q){
@@ -112,9 +114,10 @@ __attribute__((noinline)) static void up_symbol(up_qam_rx_t *r,int i,int q){
     if(n<128){up_train_symbol(r,n,rot,i,q);return;}
     int c=r->data_gain[rot][0],s=r->data_gain[rot][1];
     int a=(i*c-q*s+2048)>>12,b=(i*s+q*c+2048)>>12;
-    int valid=1,re=slice(a,&valid),im=slice(b,&valid);
+    unsigned ix,iy;int valid=1,re=slice(a,&valid,&ix),im=slice(b,&valid,&iy);
     if(a>-300&&a<300&&b>-300&&b<300){if(++r->silent>=8)r->failed=2;}else r->silent=0;
-    if(valid)r->good++;else r->bad++;
+    if(valid){r->good++;up_bits_symbol(&r->bits,ix,iy);}
+    else {r->bad++;r->bits.bad++;}
     r->hash=(r->hash^(uint16_t)re)*16777619u;r->hash=(r->hash^(uint16_t)im)*16777619u;
     r->recent=(uint16_t)re|((uint32_t)(uint16_t)im<<16);
 }

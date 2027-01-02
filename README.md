@@ -1521,3 +1521,38 @@ and is more delayed. Default full-call mean DMA CPU is 55.75% and
 peak is 97.56%; all output modes produce the same aligned audio.
 The upstream shell/trellis/bitstream decode and general adaptive
 telephone-line equalization still need to be implemented.
+
+## Upstream V.34 bitstream receive (v0.28.0)
+
+The 31,200-bit/s, 3,200-symbol/s clean-line upstream now has an
+actual hard-decision mapper inverse. The received QAM coordinates
+index a constellation/rotation/subset table; the decoder verifies
+the 16-state trellis's branch parity (including superframe
+inversions), reverses the differential and 10-ring shell mapping,
+and recovers each 78-bit mapping frame. GPA descrambling is done
+in parallel bit fields, with byte assembly across frame boundaries.
+The reset state is derived from the known all-ones B1 training,
+not the transmitted data. An impossible constellation point, shell
+rank, or trellis parity stops decoded-byte publication. This is
+hard-decision checking, not noise-correcting Viterbi decoding.
+
+* Actual fixed-point GBA waveform: 798 complete mapping frames,
+  62,244 recovered bits, 7,780 complete **HDLC idle flag** bytes
+  (`7e`, hash `c0ff6b95`), zero shell/trellis failures. The 3
+  extra observed points cannot make another complete frame.
+* Four independent native V.34 transmissions of pseudorandom data,
+  rendered through a separate scalar waveform model and varied
+  gains/carrier phases: 4,912 exact complete bytes. Invalid lattice
+  and trellis-parity controls reject the whole frame before publishing
+  bytes. The cartridge itself still transmits a finite native-mapped
+  idle fixture, not live arbitrary upstream payload.
+* Select now shows actual recovered upstream bytes (last four), as
+  well as the actual QAM points and B1 status.
+* Frame processing is divided into bounded slices so the audio
+  deadline stays intact. The quiet end-of-call drain is 1.8 s rather
+  than 0.5 s; no active speaker tones change. All three output modes
+  produce the same 155,194 stereo sample frames (hash `611a6197`),
+  zero misses and zero pending samples. The default DMA/Halt peak
+  queued line audio is roughly 1.54 s; this is **not** real-time
+  upstream bitstream decode. The native TX mapper, adaptive timing,
+  equalizer, soft Viterbi and full upstream HDLC payload remain work.

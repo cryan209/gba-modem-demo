@@ -24,8 +24,8 @@ $(error PROFILE=4 requires DUPLEX=1)
 endif
 BUILD ?= $(if $(filter 1,$(DUPLEX)),$(if $(filter 1,$(NEGOTIATE)),build/negotiated,build/duplex),$(if $(filter 1,$(BIS)),build/v8bis,$(if $(filter 0,$(PROFILE)),build,build/profile$(PROFILE))))
 DEMO_FLAGS = -DGBA_PROFILE=$(PROFILE) $(if $(filter 1,$(DUPLEX)),-DGBA_DUPLEX,) $(if $(filter 1,$(BIS)),-DGBA_BIS_ONLY,) $(if $(filter 1,$(NEGOTIATE)),-DGBA_NEGOTIATE,)
-INFO_OBJ = $(if $(filter 1,$(NEGOTIATE)),$(BUILD)/info_rx.o $(BUILD)/probe_rx.o $(BUILD)/sync_rx.o $(BUILD)/primary_rx.o $(BUILD)/pcm_train_rx.o $(BUILD)/dil_rx.o $(BUILD)/phase4_rx.o $(BUILD)/data_rx.o $(BUILD)/up_qam_rx.o,)
-INFO_SRC = $(if $(filter 1,$(NEGOTIATE)),info_rx.c probe_rx.c sync_rx.c primary_rx.c pcm_train_rx.c dil_rx.c phase4_rx.c data_rx.c up_qam_rx.c,)
+INFO_OBJ = $(if $(filter 1,$(NEGOTIATE)),$(BUILD)/info_rx.o $(BUILD)/probe_rx.o $(BUILD)/sync_rx.o $(BUILD)/primary_rx.o $(BUILD)/pcm_train_rx.o $(BUILD)/dil_rx.o $(BUILD)/phase4_rx.o $(BUILD)/data_rx.o $(BUILD)/up_qam_rx.o $(BUILD)/up_bits.o,)
+INFO_SRC = $(if $(filter 1,$(NEGOTIATE)),info_rx.c probe_rx.c sync_rx.c primary_rx.c pcm_train_rx.c dil_rx.c phase4_rx.c data_rx.c up_qam_rx.c up_bits.c,)
 DUPLEX_OBJ = $(if $(filter 1,$(DUPLEX)),$(BUILD)/duplex_call.o $(BUILD)/v21_rx.o $(INFO_OBJ),)
 DUPLEX_SRC = $(if $(filter 1,$(DUPLEX)),duplex_call.c v21_rx.c $(INFO_SRC),)
 FIXTURES = courier_dil_gain.h dil_profiles.h dil_profiles.inc protocol_fixture.h $(wildcard protocol_fixture_*.h) data_payload.h
@@ -48,7 +48,7 @@ qpsk_fir.h: gen_qpsk_fir.py rrc_tables.h
 	python3 gen_qpsk_fir.py
 $(BUILD)/modem_tones.o: modem_tones.c modem_tones.h sine256.h $(FIXTURES) rrc_tables.h qpsk_fir.h probe_lut.h info_fir.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
-$(BUILD)/duplex_call.o: duplex_call.c duplex_call.h up_qam_rx.h modem_tones.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h cp_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h $(FIXTURES) $(BUILD)/audio-dma-$(AUDIO_DMA)-$(DMA_HALT) | $(BUILD)
+$(BUILD)/duplex_call.o: duplex_call.c duplex_call.h up_qam_rx.h up_bits.h modem_tones.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h cp_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h $(FIXTURES) $(BUILD)/audio-dma-$(AUDIO_DMA)-$(DMA_HALT) | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 dil_profiles.inc: gen_dil_profiles.py courier_dil_gain.h $(wildcard protocol_fixture_*.h)
 	python3 gen_dil_profiles.py
@@ -76,7 +76,9 @@ ja_rules.h: gen_ja_rules.py
 	python3 gen_ja_rules.py
 up_qam_tables.h: gen_up_qam.py rrc_tables.h
 	python3 gen_up_qam.py
-$(BUILD)/up_qam_rx.o: up_qam_rx.c up_qam_rx.h up_qam_tables.h $(FIXTURES) | $(BUILD)
+$(BUILD)/up_bits.o: up_bits.c up_bits.h up_bits_tables.h | $(BUILD)
+	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
+$(BUILD)/up_qam_rx.o: up_qam_rx.c up_qam_rx.h up_bits.h up_qam_tables.h $(FIXTURES) | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/primary_rx.o: primary_rx.c primary_rx.h cp_rx.h primary_rx_tables.h ja_rules.h dil_profiles.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
@@ -90,7 +92,7 @@ $(BUILD)/v21_rx.o: v21_rx.c v21_rx.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 aux_font_rows.h: gen_aux_font.py font5x7.h
 	python3 gen_aux_font.py
-$(BUILD)/gba_main.o: gba_main.c aux_font_rows.h tx_frame_log.h modem_tones.h demo.h duplex_call.h up_qam_rx.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h cp_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h font5x7.h $(FIXTURES) $(BUILD)/audio-dma-$(AUDIO_DMA)-$(DMA_HALT) | $(BUILD)
+$(BUILD)/gba_main.o: gba_main.c aux_font_rows.h tx_frame_log.h modem_tones.h demo.h duplex_call.h up_qam_rx.h up_bits.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h cp_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h font5x7.h $(FIXTURES) $(BUILD)/audio-dma-$(AUDIO_DMA)-$(DMA_HALT) | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/baud-modem.elf: $(BUILD)/boot.o $(BUILD)/modem_tones.o $(BUILD)/gba_main.o $(DUPLEX_OBJ) gba.ld
 	$(LD_ARM) $(if $(filter 1,$(NEGOTIATE)),--gc-sections,) -T gba.ld -Map $(BUILD)/baud-modem.map $(filter %.o,$^) -o $@
@@ -106,14 +108,14 @@ $(BUILD)/test_ui_mgba: test_ui_mgba.c font5x7.h modem_tones.h dil_profiles.h | $
 	$(CC) -O2 -I$(MGBA_PREFIX)/include test_ui_mgba.c -L$(MGBA_PREFIX)/lib -lmgba -Wl,-rpath,$(MGBA_PREFIX)/lib -o $@
 test-ui: $(BUILD)/baud-modem.gba $(BUILD)/test_ui_mgba
 	$(BUILD)/test_ui_mgba $(BUILD)/baud-modem.gba
-$(BUILD)/test_mgba: test_mgba.c modem_tones.c $(DUPLEX_SRC) up_qam_rx.h up_qam_tables.h demo.h duplex_call.h up_qam_rx.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h cp_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h hdlc_rx_tables.h data_slice_tables.h dil_rx_tables.h primary_rx_tables.h ja_rules.h modem_tones.h sine256.h $(FIXTURES) rrc_tables.h qpsk_fir.h probe_lut.h info_fir.h | $(BUILD)
+$(BUILD)/test_mgba: test_mgba.c modem_tones.c $(DUPLEX_SRC) up_qam_rx.h up_bits.h up_bits_tables.h up_qam_tables.h demo.h duplex_call.h up_qam_rx.h up_bits.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h cp_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h hdlc_rx_tables.h data_slice_tables.h dil_rx_tables.h primary_rx_tables.h ja_rules.h modem_tones.h sine256.h $(FIXTURES) rrc_tables.h qpsk_fir.h probe_lut.h info_fir.h | $(BUILD)
 	$(CC) $(DEMO_FLAGS) -O2 -I$(MGBA_PREFIX)/include test_mgba.c modem_tones.c $(DUPLEX_SRC) -L$(MGBA_PREFIX)/lib -lmgba -Wl,-rpath,$(MGBA_PREFIX)/lib -o $@
 $(BUILD)/test_v21_rx: test_v21_rx.c v21_rx.c v21_rx.h | $(BUILD)
 	$(CC) -O2 -Wall -Wextra test_v21_rx.c v21_rx.c -lm -o $@
 test-v21: $(BUILD)/test_v21_rx
 	$(BUILD)/test_v21_rx
-$(BUILD)/test_negotiation: test_negotiation.c up_qam_rx.c modem_tones.c duplex_call.c v21_rx.c info_rx.c probe_rx.c sync_rx.c primary_rx.c pcm_train_rx.c dil_rx.c phase4_rx.c data_rx.c data_rx.h up_qam_rx.h up_qam_tables.h hdlc_rx_tables.h data_slice_tables.h phase4_rx.h dil_rx.h dil_rx_tables.h pcm_train_rx.h primary_rx.h cp_rx.h primary_rx_tables.h ja_rules.h sync_rx.h info_rx.h probe_rx.h demo.h duplex_call.h up_qam_rx.h v21_rx.h $(FIXTURES) rrc_tables.h qpsk_fir.h probe_lut.h info_fir.h | $(BUILD)
-	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_negotiation.c up_qam_rx.c modem_tones.c duplex_call.c v21_rx.c info_rx.c probe_rx.c sync_rx.c primary_rx.c pcm_train_rx.c dil_rx.c phase4_rx.c data_rx.c -o $@
+$(BUILD)/test_negotiation: test_negotiation.c up_qam_rx.c up_bits.c modem_tones.c duplex_call.c v21_rx.c info_rx.c probe_rx.c sync_rx.c primary_rx.c pcm_train_rx.c dil_rx.c phase4_rx.c data_rx.c data_rx.h up_qam_rx.h up_bits.h up_bits_tables.h up_qam_tables.h hdlc_rx_tables.h data_slice_tables.h phase4_rx.h dil_rx.h dil_rx_tables.h pcm_train_rx.h primary_rx.h cp_rx.h primary_rx_tables.h ja_rules.h sync_rx.h info_rx.h probe_rx.h demo.h duplex_call.h up_qam_rx.h up_bits.h v21_rx.h $(FIXTURES) rrc_tables.h qpsk_fir.h probe_lut.h info_fir.h | $(BUILD)
+	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_negotiation.c up_qam_rx.c up_bits.c modem_tones.c duplex_call.c v21_rx.c info_rx.c probe_rx.c sync_rx.c primary_rx.c pcm_train_rx.c dil_rx.c phase4_rx.c data_rx.c -o $@
 $(BUILD)/test_info_rx: test_info_rx.c modem_tones.c info_rx.c info_rx.h $(FIXTURES) rrc_tables.h qpsk_fir.h probe_lut.h info_fir.h | $(BUILD)
 	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_info_rx.c modem_tones.c info_rx.c -lm -o $@
 $(BUILD)/test_probe_rx: test_probe_rx.c probe_rx.c probe_rx.h | $(BUILD)
@@ -135,8 +137,8 @@ $(BUILD)/test_data_rx: test_data_rx.c data_rx.c data_rx.h hdlc_rx_tables.h data_
 	$(CC) -O2 -Wall -Wextra test_data_rx.c data_rx.c -o $@
 $(BUILD)/test_cp_rx: test_cp_rx.c primary_rx.c modem_tones.c cp_rx.h primary_rx.h primary_rx_tables.h $(FIXTURES) rrc_tables.h qpsk_fir.h probe_lut.h info_fir.h | $(BUILD)
 	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_cp_rx.c primary_rx.c modem_tones.c -lm -o $@
-$(BUILD)/test_up_qam: test_up_qam.c modem_tones.c up_qam_rx.c up_qam_rx.h up_qam_tables.h $(FIXTURES) rrc_tables.h qpsk_fir.h probe_lut.h info_fir.h | $(BUILD)
-	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_up_qam.c modem_tones.c up_qam_rx.c -lm -o $@
+$(BUILD)/test_up_qam: test_up_qam.c modem_tones.c up_qam_rx.c up_bits.c up_varied.h up_qam_rx.h up_bits.h up_bits_tables.h up_qam_tables.h $(FIXTURES) rrc_tables.h qpsk_fir.h probe_lut.h info_fir.h | $(BUILD)
+	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_up_qam.c modem_tones.c up_qam_rx.c up_bits.c -lm -o $@
 test-negotiation: $(BUILD)/test_up_qam $(BUILD)/test_cp_rx $(BUILD)/test_data_rx $(BUILD)/test_packed_mapper $(BUILD)/test_phase4_rx $(BUILD)/test_dil_rx $(BUILD)/test_negotiation $(BUILD)/test_info_rx $(BUILD)/test_probe_rx $(BUILD)/test_sync_rx $(BUILD)/test_primary_rx $(BUILD)/test_pcm_train_rx
 	$(BUILD)/test_up_qam
 	$(BUILD)/test_cp_rx

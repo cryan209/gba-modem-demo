@@ -1,12 +1,14 @@
 #ifndef BAUD_UP_QAM_RX_H
 #define BAUD_UP_QAM_RX_H
 #include <stdint.h>
+#include "up_bits.h"
 typedef struct {
 #if !defined(__arm__) || defined(__APPLE__)
     int16_t pcm[38];
     uint32_t t,data_q;
     unsigned pos;
 #endif
+    up_bits_t bits;
     uint32_t next_q,symbol,hash,recent;
     int16_t data_gain[7][2];
     int32_t fit_i,fit_q,energy,gain_i,gain_q,inv_i,inv_q;

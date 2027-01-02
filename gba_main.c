@@ -118,6 +118,7 @@ typedef struct {
     uint32_t cp_mask,cp_failed,cp_body[3],cp_logged;
     uint32_t overlay_state,overlay_words,overlay_capacity;
     uint32_t up_b1_good,up_b1_bad,up_good,up_bad,up_hash,up_recent,up_failed,up_queue_peak,up_pending;
+    uint32_t up_bits_frames,up_bits_bytes,up_bits_bad,up_bits_trellis_bad,up_bits_flags,up_bits_hash,up_bits_recent;
 #endif
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
@@ -316,7 +317,8 @@ __attribute__((section(".romtext"),noinline)) static void receiver_panel_update(
         DEBUG.up_good=tones.up_qam.good;DEBUG.up_bad=tones.up_qam.bad;
         DEBUG.up_hash=tones.up_qam.hash;DEBUG.up_recent=tones.up_qam.recent;
         DEBUG.up_failed=tones.up_qam.failed;DEBUG.up_queue_peak=up_queue.peak;DEBUG.up_pending=up_queue.write-up_queue.read;
-    }else DEBUG.up_b1_good=DEBUG.up_b1_bad=DEBUG.up_good=DEBUG.up_bad=DEBUG.up_hash=DEBUG.up_recent=DEBUG.up_failed=DEBUG.up_queue_peak=DEBUG.up_pending=0;
+        DEBUG.up_bits_frames=tones.up_qam.bits.frames;DEBUG.up_bits_bytes=tones.up_qam.bits.bytes;DEBUG.up_bits_bad=tones.up_qam.bits.bad;DEBUG.up_bits_trellis_bad=tones.up_qam.bits.trellis_bad;DEBUG.up_bits_flags=tones.up_qam.bits.flags;DEBUG.up_bits_hash=tones.up_qam.bits.hash;DEBUG.up_bits_recent=tones.up_qam.bits.recent;
+    }else {DEBUG.up_bits_frames=DEBUG.up_bits_bytes=DEBUG.up_bits_bad=DEBUG.up_bits_trellis_bad=DEBUG.up_bits_flags=DEBUG.up_bits_hash=DEBUG.up_bits_recent=0;DEBUG.up_b1_good=DEBUG.up_b1_bad=DEBUG.up_good=DEBUG.up_bad=DEBUG.up_hash=DEBUG.up_recent=DEBUG.up_failed=DEBUG.up_queue_peak=DEBUG.up_pending=0;}
     for(unsigned k=0;k<3;k++)DEBUG.cp_body[k]=tones.cp_body[k];
     DEBUG.ja_frames=tones.ja_frames;DEBUG.ja_bad=tones.ja_bad;DEBUG.ja_hash=tones.ja_hash;PAL[151]=tones.ja_frames?LIT_L:DIM;
     PAL[137]=(tones.primary_mask&1)?LIT_L:DIM;PAL[138]=(tones.primary_mask&2)?LIT_L:DIM;
@@ -577,7 +579,7 @@ typedef struct {
     struct {unsigned kind,code,value;} log[256];
     ui_line rows[20];
     unsigned page,head,count,scroll,selected,profile,signal,lab,lab_pos,lab_len;
-    unsigned cursor,lane[2],rx[15],pending,row_ready,render_row,render_part;
+    unsigned cursor,lane[2],rx[16],pending,row_ready,render_row,render_part;
 } ui_t;
 static ui_t ui __attribute__((section(".ewram")));
 static const char hexes[] __attribute__((section(".romsymbols")))="0123456789ABCDEF";
@@ -601,7 +603,7 @@ static UI_COLD void append_tx(unsigned lane,unsigned stage){event(lane,stage,0);
 static UI_COLD void ui_reset(void)
 {
     ui.head=ui.count=ui.scroll=0;DEBUG.log_events=DEBUG.logged_frames=DEBUG.logged_tx_frames=0;ui.lab=ui.lab_pos=0;ui.lane[0]=ui.lane[1]=STAGES;
-    for(unsigned i=0;i<15;i++)ui.rx[i]=0;
+    for(unsigned i=0;i<16;i++)ui.rx[i]=0;
     DEBUG.cp_mask=DEBUG.cp_failed=DEBUG.cp_logged=0;for(unsigned i=0;i<3;i++)DEBUG.cp_body[i]=0;
     event(3,0,0);
 }
@@ -619,12 +621,12 @@ static UI_COLD unsigned log_scan(void)
         if(tones.answer.m.stage==DATA&&tones.answer.m.dframe_pos<6&&pos>=42)pos-=42;
         if(pos>=tx_frame_end[tx]){event(4,tx,tx_frame_tail[tx]);DEBUG.logged_tx_frames=tx+1;return 1;}
     }
-    unsigned f[15]={tones.rx_low.ci,tones.rx_low.cm,tones.rx_high.jm,tones.rx_low.cj,
+    unsigned f[16]={tones.rx_low.ci,tones.rx_low.cm,tones.rx_high.jm,tones.rx_low.cj,
         tones.info_mask,tones.primary_mask,tones.ja_frames,tones.down_mask,
         tones.p4_active?tones.p4.mask:0,tones.data_active?tones.data.frames:0,
         tones.probe_mask,tones.sync_mask,tones.cp_mask,
-        tones.up_qam_active?tones.up_qam.good>>10:0,tones.up_qam_active&&tones.up_qam.b1_good==26?26:0};
-    for(unsigned n=0;n<15;n++)if(f[n]!=ui.rx[n]){
+        tones.up_qam_active?tones.up_qam.good>>10:0,tones.up_qam_active&&tones.up_qam.b1_good==26?26:0,tones.up_qam_active?tones.up_qam.bits.bytes>>8:0};
+    for(unsigned n=0;n<16;n++)if(f[n]!=ui.rx[n]){
         uint32_t v=f[n];
         if(n==4){
             for(unsigned k=0;k<4;k++)if((f[n]&~ui.rx[n])&(1u<<k)){event(2,12+k,tones.info_prefix[k]);ui.rx[n]|=1u<<k;return 1;}
@@ -632,6 +634,7 @@ static UI_COLD unsigned log_scan(void)
         if(n==12){for(unsigned k=0;k<3;k++)if((f[n]&~ui.rx[n])&(1u<<k)){event(2,16+k,tones.cp_body[k]);ui.rx[n]|=1u<<k;DEBUG.cp_logged=ui.rx[n];return 1;}}
         if(n==13){event(2,19,tones.up_qam.recent);ui.rx[n]=f[n];return 1;}
         if(n==14){event(2,20,f[n]);ui.rx[n]=f[n];return 1;}
+        if(n==15){event(2,21,tones.up_qam.bits.recent);ui.rx[n]=f[n];return 1;}
         if(n==0)v=tones.rx_low.last_ci;
         if(n==1||n==2){const uint8_t *a=n==1?tones.rx_low.last_menu:tones.rx_high.last_menu;v=(a[4]<<24)|(a[5]<<16)|(a[6]<<8)|a[7];}
         if(n==9){v=gba_payload_log[ui.rx[n]&63];f[n]=ui.rx[n]+1;}
@@ -680,7 +683,7 @@ static UI_COLD void row_build(unsigned n)
         "RX PHASE 4 MASK","RX HDLC LAST PAYLOAD BYTES","DET PROBE MASK","DET SYNC MASK",
         "RX INFO0A FIRST 4 BYTES","RX INFO0D FIRST 4 BYTES","RX INFO1A FIRST 4 BYTES","RX INFO1D FIRST 4 BYTES",
         "RX CPT MASK/HEADER","RX CP MASK/HEADER","RX CP PRIME MASK/HEADER",
-        "RX UP IQ (Q:I)","RX UP B1 GOOD"};
+        "RX UP IQ (Q:I)","RX UP B1 GOOD","RX UP LAST 4 BYTES"};
                     line(l,names[code],code==10||code==11?2:5);
                     addhex(l,30,ui.log[at].value,code==1||code==2||code==9||code>=12?8:4);
                 }else if(kind==4){line(l,"TX HDLC LAST PAYLOAD BYTES",1);addhex(l,30,ui.log[at].value,8);}

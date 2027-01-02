@@ -2,6 +2,7 @@
 #include "modem_tones.h"
 #include "protocol_fixture.h"
 #include "rrc_tables.h"
+#include "up_varied.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -12,11 +13,11 @@ static const int16_t levels[20]={596,1789,2982,4175,5368,6561,7754,8947,10140,11
 /* Independent scalar complex FIR transmitter, new arbitrary QAM points,
  * different carrier origins/gains; the receiver is never given these
  * data symbols. The all-ones B1 training vector is shared by design. */
-static void varied(unsigned trial,unsigned fault){
-    enum {DATA_N=512};
+static void varied(unsigned trial,unsigned fault,unsigned mapped){
+    enum {DATA_N=1024};
     int16_t data[DATA_N][2];
     for(unsigned k=0;k<DATA_N;k++)for(unsigned j=0;j<2;j++){
-        unsigned a=rnd()>>16;data[k][j]=(a&32)?levels[a%20]:-levels[a%20];
+        unsigned a=rnd()>>16;data[k][j]=mapped?varied_up[trial][k][j]:(a&32)?levels[a%20]:-levels[a%20];
     }
     int16_t hist[21][2]={{0}};
     up_qam_rx_t r;up_qam_init(&r);
@@ -25,7 +26,7 @@ static void varied(unsigned trial,unsigned fault){
     for(unsigned stage=0;stage<2;stage++){
         if(stage)up_qam_data(&r);
         clock=RATE;idx=0;
-        unsigned count=stage?DATA_N:UP_B1_N;
+        unsigned count=stage?(mapped?DATA_N:512):UP_B1_N;
         for(unsigned t=0;t<(count*64+24)/25;t++,n++){
             if(clock>=RATE){
                 clock-=RATE;assert(idx<count);
@@ -46,10 +47,37 @@ static void varied(unsigned trial,unsigned fault){
         uint32_t hash=2166136261u;
         for(unsigned k=0;k<r.good+r.bad;k++)for(unsigned j=0;j<2;j++)hash=(hash^(uint16_t)data[k][j])*16777619u;
         if(r.hash!=hash||r.bad||r.b1_bad||r.failed)fprintf(stderr,"varied trial %u: B1 %u/%u data %u/%u hash %08x/%08x fail %u\n",trial,r.b1_good,r.b1_bad,r.good,r.bad,r.hash,hash,r.failed);
-        assert(r.b1_good==26&&!r.b1_bad&&!r.bad&&!r.failed&&r.good==499&&r.hash==hash);
+        assert(r.b1_good==26&&!r.b1_bad&&!r.bad&&!r.failed&&r.good==(mapped?1011:499)&&r.hash==hash);
+        if(mapped){
+            uint32_t input=0x98765432u+trial,hash=2166136261u;
+            for(unsigned n=0;n<r.bits.bytes;n++){input=input*1664525u+1013904223u;hash=(hash^(input>>24))*16777619u;}
+            assert(r.bits.frames==126&&r.bits.bytes==1228&&!r.bits.bad&&!r.bits.trellis_bad&&r.bits.hash==hash);
+        }
     }else assert(r.failed||r.b1_bad);
 }
+static unsigned axis_index(int x){
+    unsigned a=x<0?-x:x,k=(a*55u)>>16;
+    return x<0?19-k:20+k;
+}
+static void reject_mapping(void){
+    up_bits_t r;up_bits_init(&r);
+    /* First even symbol is valid, but rotating the odd symbol 90 degrees
+     * changes its required parity: hard trellis must reject the frame. */
+    for(unsigned k=0;k<8;k++){
+        int i=varied_up[0][k][0],q=varied_up[0][k][1];
+        if(k==1){int tmp=i;i=q;q=-tmp;}
+        up_bits_symbol(&r,axis_index(i),axis_index(q));
+    }
+    assert(r.trellis_bad==1&&!r.bytes&&!r.frames);
+    up_bits_init(&r);
+    for(unsigned k=0;k<8;k++){
+        if(k==0)up_bits_symbol(&r,0,0);
+        else up_bits_symbol(&r,axis_index(varied_up[0][k][0]),axis_index(varied_up[0][k][1]));
+    }
+    assert(r.bad==1&&!r.bytes&&!r.frames);
+}
 int main(void){
+    reject_mapping();
     modem_tones_t s={0};up_qam_rx_t r;tones_reset(&s);tones_enter(&s,DONE);tones_enter(&s,UP_E);
     for(unsigned k=0;k<stage_samples[UP_E];k++)tones_render(&s);
     up_qam_init(&r);
@@ -59,7 +87,11 @@ int main(void){
         for(unsigned k=0;k<stage_samples[stages[j]];k++){tones_render(&s);up_qam_push(&r,s.line_value);}
     }
     assert(r.b1_good==26&&!r.b1_bad&&r.good==6387&&!r.bad&&!r.failed&&r.hash==0x4fd721bfu);
+    assert(r.bits.frames==798&&r.bits.bytes==7780&&r.bits.flags==7780&&!r.bits.bad&&!r.bits.trellis_bad&&r.bits.hash==0xc0ff6b95u);
+    puts("Recovered 7780 HDLC flag bytes from 798 actual 78-bit frames");
     puts("Native live fixed-point waveform: 26 held-out B1 and 6387 data constellation points exact");
-    for(unsigned t=0;t<16;t++)for(unsigned f=0;f<3;f++)varied(t,f);
+    for(unsigned t=0;t<16;t++)for(unsigned f=0;f<3;f++)varied(t,f,0);
+    for(unsigned t=0;t<4;t++)varied(t,0,1);
+    puts("4 independent native V.34 payloads: 4912 decoded pseudorandom bytes exact");
     puts("16 independent arbitrary QAM transmissions: 7984 exact data symbols, 32 mute controls");
 }
