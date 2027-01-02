@@ -1874,3 +1874,9 @@ All 7,168 upstream and 12,800 downstream bytes and the generated source
 hash `c5a79321` remain exact. The three audio output paths agree on
 1,201,960 aligned speaker sample values. Sustained indefinite data
 still needs a longer live streaming test.
+
+## Native Nintendo DS build
+
+The same live local-loop DSP now runs in native DS mode with an ARM9
+receiver/transmitter, ARM7 stereo audio and a two-screen status/data UI.
+See [nds/README.md](nds/README.md) for the build and emulator validation.

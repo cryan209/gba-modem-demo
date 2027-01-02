@@ -258,3 +258,8 @@ test-v32-live: v32-live $(V32_BUILD)/test_v32_live $(V32_BUILD)/test_v32_v21_rx 
 	$(V32_BUILD)/test_v32_qam_rx
 	$(V32_BUILD)/test_v32_live $(V32_BUILD)/baud-modem-v32bis-live.gba
 	python3 verify_v32_live.py
+
+# Native Nintendo DS: no changes to the GBA cartridge targets.
+.PHONY: nds
+nds:
+	$(MAKE) -f nds/Makefile BUILD=build/nds CC_ARM="$(CC_ARM)" LD_ARM="$(LD_ARM)" OBJCOPY_ARM="$(OBJCOPY_ARM)"
