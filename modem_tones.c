@@ -612,12 +612,26 @@ static int shaped_next(modem_tones_t *s)
              * The history resets on each new control-channel stage. */
             s->qpsk_i=(s->qpsk_i<<2)|(re>0?1:re<0?2:0);
         }else{
-        unsigned qpsk=(re==11585||re==-11585)&&(im==11585||im==-11585);
+        unsigned qpsk=
+#ifdef GBA_NEGOTIATE
+            s->stage!=UP_DATA&&
+#endif
+            (re==11585||re==-11585)&&(im==11585||im==-11585);
         if(s->qpsk_run!=21||!qpsk){
             if(s->qpsk_run==21)qpsk_restore(s);
         /* Shift newest-first packed complex samples in groups of four.
-         * Both filter lengths are 1 modulo four, so no tail is needed. */
+         * The 21-word history has no remainder after five four-word shifts. */
 #if defined(__arm__) && !defined(__APPLE__)
+#ifdef GBA_NEGOTIATE
+        uint32_t *from=s->hist.word+n-1,*to=from+1;
+        __asm__ volatile(
+            ".rept 5\n"
+            "ldmdb %[src]!, {r4-r7}\n"
+            "stmdb %[dst]!, {r4-r7}\n"
+            ".endr"
+            : [src] "+&r"(from),[dst] "+&r"(to)
+            : : "r4","r5","r6","r7","cc","memory");
+#else
         uint32_t *from=s->hist.word+n-1,*to=from+1;
         unsigned groups=(n-1)>>2;
         __asm__ volatile(
@@ -627,6 +641,7 @@ static int shaped_next(modem_tones_t *s)
             "bne 1b"
             : [src] "+&r"(from),[dst] "+&r"(to),[groups] "+&r"(groups)
             : : "r4","r5","r6","r7","cc","memory");
+#endif
 #else
         for(unsigned j=n-1;j>0;--j)s->hist.word[j]=s->hist.word[j-1];
 #endif
@@ -654,6 +669,29 @@ static int shaped_next(modem_tones_t *s)
 #if defined(__arm__) && !defined(__APPLE__)
     /* Post-index both input streams and unroll three taps;
      * put the coefficient in Rs for ARM7 early multiplier termination. */
+#ifdef GBA_NEGOTIATE
+    const uint32_t *iq=s->hist.word;
+    unsigned groups=7;
+    int k,x;
+    /* Packed history is aligned, so one burst fetches three I/Q pairs.
+     * Unpack with shifts instead of two independent signed halfword loads. */
+    __asm__ volatile(
+        "1:\n"
+        "ldmia %[iq]!, {r4-r6}\n"
+        ".irp pair,r4,r5,r6\n"
+        "ldrsh %[k], [%[coeff]], #2\n"
+        "mov %[x], \\pair, lsl #16\n"
+        "mov %[x], %[x], asr #16\n"
+        "mla %[re], %[x], %[k], %[re]\n"
+        "mov %[x], \\pair, asr #16\n"
+        "mla %[im], %[x], %[k], %[im]\n"
+        ".endr\n"
+        "subs %[groups], %[groups], #1\n"
+        "bne 1b"
+        : [coeff] "+&r"(coeff), [iq] "+&r"(iq), [groups] "+&r"(groups),
+          [re] "+&r"(re), [im] "+&r"(im), [k] "=&r"(k), [x] "=&r"(x)
+        : : "r4","r5","r6","cc","memory");
+#else
     const int16_t *iq=&s->hist.iq[0][0];
     unsigned groups=7;
     int k,x;
@@ -671,6 +709,7 @@ static int shaped_next(modem_tones_t *s)
         : [coeff] "+&r"(coeff), [iq] "+&r"(iq), [groups] "+&r"(groups),
           [re] "+&r"(re), [im] "+&r"(im), [k] "=&r"(k), [x] "=&r"(x)
         : : "cc","memory");
+#endif
 #else
     for(unsigned j=0;j<n;j+=3){
         int k=coeff[j],k1=coeff[j+1],k2=coeff[j+2];
@@ -702,6 +741,10 @@ int8_t tones_render(modem_tones_t *s)
     if(s->stage==DONE)return 0;
     uint32_t p=s->pos++;
     int v=0;
+#if defined(GBA_DUPLEX) && defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+    if(s->stage==UP_DATA)goto primary_data;
+    if(s->stage==DATA)goto digital_data;
+#endif
     switch(s->stage) {
     case DIAL:
         /* NZ-style 400 Hz dial tone; locally generated, no line. */
@@ -777,6 +820,9 @@ int8_t tones_render(modem_tones_t *s)
     case PCM_L1:case PCM_L2:v=pcm_probe(s);break;
     case SD:case SD_BAR:case TRN1D:case JD:case JD_PRIME:case DIL:
     case RI:case RI_BAR:case TRN2D:case MP:case MPA:case ED:case B1D:case DATA:
+#if defined(GBA_DUPLEX) && defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+        digital_data:
+#endif
         v=pcm_next(s);break;
     case UP_B1:case UP_DATA:
 #ifdef GBA_DUPLEX
@@ -792,6 +838,9 @@ int8_t tones_render(modem_tones_t *s)
     case INFO_A0:case INFO_D0:case INFO_A1:case INFO_D1:
     case UP_S:case UP_SBAR:case UP_PP:case UP_TRN:case UP_JA:case UP_S2:
     case UP_SBAR2:case UP_S3:case UP_SBAR3:case UP_CPT:case UP_CP:case UP_CPA:case UP_E:
+#if defined(GBA_DUPLEX) && defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+        primary_data:
+#endif
         v=shaped_next(s);
         /* Ri continues from the digital side while the analogue side
          * transmits CPt. End on a six-symbol frame boundary. */

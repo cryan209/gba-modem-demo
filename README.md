@@ -1777,3 +1777,34 @@ missed deadline; no faster cartridge wait-state assumption is required.
   queues. Source hash `c5a79321` and actual aligned speaker samples
   (1,202,104 values) match across all three output paths; 7,168 upstream
   and 12,800 downstream bytes are exact.
+
+## Packed ARM7 DSP loads and compact PCM slicing (v0.34.0)
+
+The live primary-channel pulse shaper still uses all 21 RRC taps and
+the original signed fixed-point arithmetic. The negotiated cartridge
+now loads three packed I/Q pairs per ARM7 register burst and unrolls
+the five history shifts. The data stages bypass the generic tone
+dispatch; the hard-decision mapper transfers eight recovered points
+by four aligned words and checks HDLC flags via parallel bit runs.
+
+The downstream slicer uses an exact one-byte index per residual
+magnitude instead of a 32-bit packed level/label, followed by a
+64-entry linear amplitude table. The generator checks all 65,536
+possible magnitudes against the original quantizer and verifies the
+compact representation. Its EWRAM table drops from 24,592 to 6,148
+bytes (18,444 bytes saved), plus a 128-byte IWRAM amplitude table.
+Both upstream receiver units share the same ROM inverse constellation
+table instead of duplicating the decoder tables.
+
+* Default DMA/Halt PCM high-water: **144 → 126** samples; the original
+  256-sample ring keeps conservative headroom. Decision high-water:
+  **674 → 562** (16.6% lower); all five UI profiles peak at 121–126 PCM
+  samples and 566–569 decisions.
+* DMA/Halt: 55.19% average, 98.17% worst batch; zero missed deadlines.
+  Native and ARM source hashes remain `c5a79321`, and the three output
+  paths match all 1,202,104 aligned speaker sample values.
+* All 6,387 qualified data constellation points and 7,168 upstream /
+  12,800 downstream payload bytes are exact. The 65,280 complete
+  HDLC flag-mask cases are independently exhaustively checked.
+  The finite data phase still has a transient decision backlog; this
+  does not yet prove sustained arbitrary full-duplex operation.

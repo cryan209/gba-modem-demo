@@ -36,10 +36,10 @@ static int slice(data_rx_t *r,int sample)
     unsigned mag=x<0?-x:x;
     if(mag>=sizeof slice_lut/sizeof *slice_lut)return -1;
     unsigned q=slice_lut[mag];if(!q)return -1;
-    int v=(int)(q>>6);if(x<0)v=-v;
+    int v=slice_level[--q];if(x<0)v=-v;
     r->previous=v;
     r->dbits|=((x>=0)^r->sign)<<r->slot;r->sign=x>=0;
-    return q&63;
+    return q;
 }
 /* Reflected HDLC CRC-16, one table access per octet. */
 static const uint16_t crc8[256] ROM_DATA={

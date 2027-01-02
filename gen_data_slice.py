@@ -18,8 +18,13 @@ for mag in range(65536):
         v=((m*8+132)<<c)-132
         if abs(mag-v)<=7:scalar=(v<<6)|(88-u)
     assert scalar==(t[mag] if mag<len(t) else 0)
-out=['/* Generated: exact accepted amplitude, packed magnitude and six-bit label. */',
-     f'static const uint32_t slice_lut[{len(t)}] ROM_DATA={{']
-for i in range(0,len(t),16):out.append(','.join(hex(v) for v in t[i:i+16])+',')
+labels=[(v&63)+1 if v else 0 for v in t]
+amplitudes=levels[::-1]
+for code,packed in zip(labels,t):
+    assert ((amplitudes[code-1]<<6)|(code-1) if code else 0)==packed
+out=['/* Generated: exact accepted amplitude to six-bit label plus one. */',
+     f'static const uint8_t slice_lut[{len(t)}] ROM_DATA={{']
+for i in range(0,len(t),32):out.append(','.join(str(v) for v in labels[i:i+32])+',')
 out.append('};')
+out.append('static const uint16_t slice_level[64]={'+','.join(str(v) for v in amplitudes)+'};')
 Path('data_slice_tables.h').write_text('\n'.join(out)+'\n')

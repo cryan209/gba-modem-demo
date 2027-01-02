@@ -1,6 +1,7 @@
 #include "up_bits.h"
 #if defined(__arm__) && !defined(__APPLE__)
 #define UP_QAM_STORAGE __attribute__((section(".romsymbols")))
+#define UP_INVERSE_LINKAGE
 #define COLD __attribute__((section(".romtext"),noinline))
 #define RX_HOT __attribute__((section(".rxhot"),minsize,noinline))
 #else
@@ -58,7 +59,7 @@ RX_HOT static void hdlc_flag(up_hdlc_t *r){
 RX_HOT void up_hdlc_byte(up_hdlc_t *r,unsigned b){
     unsigned n=r->raw_count+8,x=r->raw|((b&255)<<r->raw_count);
     unsigned span=n-7;
-    unsigned flags=(x>>1)&(x>>2)&(x>>3)&(x>>4)&(x>>5)&(x>>6)&~x&~(x>>7)&((1u<<span)-1);
+    unsigned flags=up_hdlc_flag_mask(x,span);
     if(flags){
         unsigned j=0;while(!(flags&1)){flags>>=1;j++;}
         hdlc_consume(r,x,j);hdlc_flag(r);
@@ -163,7 +164,14 @@ COLD void up_bits_symbol(up_bits_t *r,unsigned i,unsigned q){
 COLD void up_bits_frame(up_bits_t *r,const uint16_t *codes){
     /* The slicer has already looked up the inverse constellation point. */
     if(r->bad||r->trellis_bad)return;
-    for(unsigned i=0;i<8;i++)r->points[i]=codes[i];
+    _Static_assert(__builtin_offsetof(up_bits_t,points)%4==0,"aligned frame");
+    typedef uint32_t alias_word __attribute__((may_alias));
+    alias_word *dst=(alias_word*)r->points;
+    const alias_word *src=(const alias_word*)codes;
+    __asm__ volatile("ldmia %[src], {r4-r7}\n"
+                     "stmia %[dst], {r4-r7}"
+                     : : [src] "r"(src), [dst] "r"(dst)
+                     : "r4","r5","r6","r7","memory");
     r->work=1;
 }
 COLD void up_bits_point(up_bits_t *r,unsigned code){

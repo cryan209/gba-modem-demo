@@ -125,7 +125,18 @@ static void check_phase_cursor(void){
     }
     puts("12800 exact rational receiver sample/phase cursor steps");
 }
+static void check_flags(void){
+    /* All possible queued words and every number of available flag offsets. */
+    for(unsigned span=1;span<=8;span++)
+        for(unsigned x=0;x<(1u<<(span+7));x++){
+            unsigned expected=0;
+            for(unsigned k=0;k<span;k++)if(((x>>k)&255)==126)expected|=1u<<k;
+            assert(up_hdlc_flag_mask(x,span)==expected);
+        }
+    puts("65280 exhaustive HDLC flag masks match scalar detection");
+}
 int main(void){
+    check_flags();
     check_phase_cursor();
     check_wide_gpa();
     check_hdlc();

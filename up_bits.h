@@ -24,6 +24,12 @@ static inline uint32_t up_gpa_field(uint32_t *hist,uint32_t x,unsigned n){
     *hist=(h>>n)|(x<<(23-n));
     return y;
 }
+/* Find all complete HDLC flags in up to fifteen chronological bits.
+ * Three run-erosion steps replace six separate shifted operands. */
+static inline unsigned up_hdlc_flag_mask(unsigned x,unsigned span){
+    unsigned ones=x&(x>>1);ones&=ones>>2;ones&=ones>>2;
+    return (ones>>1)&~x&~(x>>7)&((1u<<span)-1);
+}
 void up_bits_init(up_bits_t *r);
 unsigned up_bits_step(up_bits_t *r);
 #if defined(__arm__) && !defined(__APPLE__)

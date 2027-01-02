@@ -261,7 +261,7 @@ int main(int argc,char **argv) {
     printf("ARM decision FIFO peak %u pending %u\n",read32(core,148),read32(core,149));
     oracle_ok &= !read32(core,149);
     if(core->busRead32(core,BASE+0x400)==0x444d4131u)
-        oracle_ok &= read32(core,131)<256&&read32(core,148)<1024;
+        oracle_ok &= read32(core,131)<160&&read32(core,148)<640;
     printf("ARM live TX %u mapped frames %u missed symbols, RX drained at %u samples\n",read32(core,145),read32(core,146),drain_done);
     oracle_ok &= read32(core,145)==800&&!read32(core,146);
     printf("ARM upstream HDLC %u frames %u payload bytes %u bad hash %08x\n",read32(core,140),read32(core,141),read32(core,142),read32(core,143));

@@ -9,7 +9,7 @@
 #include "up_qam_tables.h"
 #if defined(__arm__) && !defined(__APPLE__)
 #define COLD __attribute__((section(".romtext"),noinline))
-#include "up_bits_tables.h"
+extern const uint16_t up_inverse[1600];
 static const uint32_t (*active_fir)[19]=up_qam_fir;
 /* Demodulate actual line PCM first; the hard mapper and HDLC parser
  * consume only recovered inverse constellation points in a separate queue. */
@@ -20,7 +20,7 @@ static const uint32_t (*active_fir)[19]=up_qam_fir;
 #define UP_DECISION_N 8192u
 #endif
 #endif
-static uint16_t decision_fifo[UP_DECISION_N] __attribute__((section(".ewram")));
+static uint16_t decision_fifo[UP_DECISION_N] __attribute__((section(".ewram"),aligned(4)));
 #ifdef GBA_AUDIO_DMA
 static inline void queue_decision
 #else
