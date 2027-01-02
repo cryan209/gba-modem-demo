@@ -93,7 +93,7 @@ __attribute__((section(".romtext"),noinline)) void tones_overlay_tick(void)
             active_rrc=(const int16_t (*)[21])__training_overlay_start;
             up_qam_cache(__training_overlay_start+coeff_words);
             uintptr_t code=(uintptr_t)(__training_overlay_start+fir_words);
-            active_tx_tick=(unsigned (*)(up_tx_t *,const uint8_t *,unsigned))(code+(uintptr_t)up_tx_tick-(uintptr_t)__up_tx_code_start);
+            /* All mapped TX frames are prepared during the earlier phases; keep the mapper in ROM. */
             active_tx_symbol=(void (*)(up_tx_t *,unsigned,int16_t *,int16_t *))(code+(uintptr_t)up_tx_symbol-(uintptr_t)__up_tx_code_start);
             up_bits_cache(__training_overlay_start+tx_words);
             tones_overlay_state=3;

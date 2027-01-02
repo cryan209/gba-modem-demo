@@ -1023,7 +1023,7 @@ void gba_main(void)
                 if(!duplex_drain_up(&tones))break;
             unsigned dlag=tones.up_qam.dec_write-tones.up_qam.dec_read;
             if(dlag>tones.up_qam.dec_peak)tones.up_qam.dec_peak=dlag;
-            while((uint16_t)(TM2D-batch_began)<(tones.up_qam.bits.work<5?31000:29900)&&tones.stage!=DONE)
+            while((uint16_t)(TM2D-batch_began)<31000&&tones.stage!=DONE)
                 if(!up_qam_drain_decision(&tones.up_qam))break;
             unsigned used=(uint16_t)(TM2D-drain_start);
             meter_cycles+=used;sum_cycles+=used;

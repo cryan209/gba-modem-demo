@@ -51,7 +51,7 @@ static inline unsigned tx_field(up_tx_t *t,const uint8_t *source,unsigned bytes,
 static inline unsigned tx_point(unsigned index,unsigned rot,uint16_t *p){
     unsigned i=index*4+rot;*p=(uint16_t)i;return tx_label[i];
 }
-static TX_HOT unsigned up_tx_tick(up_tx_t *t,const uint8_t *source,unsigned bytes){
+static TX_COLD unsigned up_tx_tick(up_tx_t *t,const uint8_t *source,unsigned bytes){
     unsigned work=t->work;
     if(!work){if(t->prepared>=t->consumed+UP_TX_RING)return 0;work=1;}
     if(work==1){

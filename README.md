@@ -1741,3 +1741,39 @@ DMA/Halt averaged 57.55% of the batch cycle budget and peaked at
 speaker sample values. Redial restored all 2,204 overlaid words; five
 live UI profiles, receiver-mute controls, standalone tone profiles,
 comparison ROM, and V.32bis live ROM passed their regression tests.
+
+## Smaller decision FIFO and tighter decoder scheduling (v0.33.0)
+
+The upstream slicer now queues the inverse constellation label directly,
+instead of storing an I/Q axis index pair that the backend has to
+look up again. The backend consumes eight received points per mapping
+frame. Four trellis branches are validated together, with the differential
+and convolutional states held locally. The 26 shell bits and four
+13-bit IQ fields are packed into three 23-bit GPA fields and one 9-bit
+field. 47,104 randomized field/state comparisons against a scalar
+bit-by-bit descrambler pass, including every field width from 1 to 23.
+HDLC has a bounded fast path for the ordinary eight-bit unstuff group;
+flag crossings and aborted frames retain their existing validation.
+
+The upstream TX mapping code stays in ROM because the finite demo's
+mapped frames have already been produced before the data phase. This
+leaves the hot receive code in the IWRAM overlay; it is compiled without
+absolute-address jump tables so it actually executes there. Game Pak
+prefetch is enabled without changing the existing wait-state timings.
+The decoder has a larger bounded scheduling allowance within each
+DMA batch. A more aggressive budget was rejected after it caused one
+missed deadline; no faster cartridge wait-state assumption is required.
+
+* DMA/Halt default: decision FIFO high-water **3,243 → 674** (79.2%
+  lower), now a 1,024-entry / **2 KiB** EWRAM FIFO rather than 8 KiB.
+  All five UI profiles peaked at 675–687 decisions and 142–148 PCM
+  samples; the 256-sample IWRAM PCM ring is unchanged.
+* The default receiver completed all upstream data at sample
+  140,560, about 14 ms after active audio ends. It still has a small
+  transient hard-decision backlog, so this does not establish sustained
+  arbitrary full-duplex DTE operation.
+* Mean DMA batch CPU 55.29%, worst 98.41%; no missed deadlines in either
+  DMA path or the polled fallback. The fallback retains its larger
+  queues. Source hash `c5a79321` and actual aligned speaker samples
+  (1,202,104 values) match across all three output paths; 7,168 upstream
+  and 12,800 downstream bytes are exact.

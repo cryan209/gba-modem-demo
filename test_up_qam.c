@@ -96,6 +96,22 @@ static void check_hdlc(void){
     }
     puts("HDLC: eight octet alignments, corrupt frame rejected and next frame recovered");
 }
+static void check_wide_gpa(void){
+    uint32_t seed=0xc1a293bd;
+    for(unsigned n=1;n<=23;n++){
+        for(unsigned trial=0;trial<2048;trial++){
+            seed=seed*1664525u+1013904223u;uint32_t a=seed&0x7fffff,b=a;
+            seed=seed*1664525u+1013904223u;uint32_t x=seed,expected=0;
+            for(unsigned k=0;k<n;k++){
+                unsigned bit=(x>>k)&1;
+                expected|=(bit^(b&1)^((b>>18)&1))<<k;
+                b=(b>>1)|(bit<<22);
+            }
+            assert(up_gpa_field(&a,x,n)==expected&&a==b);
+        }
+    }
+    puts("47104 randomized 1..23-bit GPA fields match scalar bit-by-bit decode");
+}
 static void check_phase_cursor(void){
     /* Verify the integer sample/phase recurrence used by ARM against
        the original division-based clock for both B1 and data origins. */
@@ -111,6 +127,7 @@ static void check_phase_cursor(void){
 }
 int main(void){
     check_phase_cursor();
+    check_wide_gpa();
     check_hdlc();
     reject_mapping();
     modem_tones_t s={0};up_qam_rx_t r;tones_reset(&s);tones_enter(&s,DONE);tones_enter(&s,UP_E);

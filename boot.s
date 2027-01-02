@@ -10,6 +10,11 @@ _start:
 boot:
     msr cpsr_c, #0xdf
     ldr sp, =0x03007f00
+    @ Prefetch sequential Game Pak instructions; preserve all wait-state timings.
+    ldr r0, =0x04000204
+    ldrh r1, [r0]
+    orr r1, r1, #0x4000
+    strh r1, [r0]
     ldr r0, =__iwram_load
     ldr r1, =__iwram_start
     ldr r2, =__iwram_end

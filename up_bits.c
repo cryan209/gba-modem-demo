@@ -23,12 +23,10 @@ COLD void up_hdlc_init(up_hdlc_t *r){
     r->bytes=r->frames=r->bad=r->frame_bytes=r->raw=0;r->crc=65535;
     r->raw_count=r->sync=r->ones=r->bit_count=r->byte=r->tail0=r->tail1=r->aborted=0;
 }
-static inline void hdlc_consume(up_hdlc_t *r,unsigned x,unsigned n){
-    if(!n||!r->sync||r->aborted)return;
-    unsigned q=up_unstuff[r->ones][(1u<<n)|(x&((1u<<n)-1))];
+static inline __attribute__((always_inline)) void hdlc_consume_q(up_hdlc_t *r,unsigned q){
     if(q&0x8000){r->aborted=1;return;}
     r->ones=(q>>12)&7;
-    n=r->bit_count+((q>>8)&15);
+    unsigned n=r->bit_count+((q>>8)&15);
     unsigned b=r->byte|((q&255)<<r->bit_count);
     if(n>=8){
         unsigned v=b&255,c=r->crc;
@@ -41,6 +39,10 @@ static inline void hdlc_consume(up_hdlc_t *r,unsigned x,unsigned n){
         b>>=8;n-=8;
     }
     r->byte=b;r->bit_count=n;
+}
+RX_HOT static void hdlc_consume(up_hdlc_t *r,unsigned x,unsigned n){
+    if(!n||!r->sync||r->aborted)return;
+    hdlc_consume_q(r,up_unstuff[r->ones][(1u<<n)|(x&((1u<<n)-1))]);
 }
 RX_HOT static void hdlc_flag(up_hdlc_t *r){
     if(r->sync&&(r->frame_bytes||r->bit_count||r->aborted)){
@@ -61,7 +63,13 @@ RX_HOT void up_hdlc_byte(up_hdlc_t *r,unsigned b){
         unsigned j=0;while(!(flags&1)){flags>>=1;j++;}
         hdlc_consume(r,x,j);hdlc_flag(r);
         n-=j+8;x>>=j+8;
-    }else{hdlc_consume(r,x,span);x>>=span;n=7;}
+    }else{
+        if(r->sync&&!r->aborted){
+            if(span==8)hdlc_consume_q(r,up_unstuff[r->ones][256|(x&255)]);
+            else hdlc_consume(r,x,span);
+        }
+        x>>=span;n=7;
+    }
     r->raw=x;r->raw_count=n;
 }
 
@@ -71,18 +79,21 @@ COLD void up_bits_init(up_bits_t *r){
     r->hash=2166136261u;r->bytes=r->frames=r->bad=r->trellis_bad=r->flags=r->recent=0;
     r->pos=r->partial=r->residue=r->work=0;
 }
-/* Given chronological LSB-first scrambled bits, descramble up to eight
+/* Given chronological LSB-first scrambled bits, descramble up to twenty-three
  * at once. The 23-bit register is stored oldest bit first. */
 RX_HOT static void field(up_bits_t *r,uint32_t x,unsigned n){
-    uint32_t mask=(1u<<n)-1;x&=mask;
-    unsigned y=(x^r->hist^(r->hist>>18)^(x<<5))&mask;
-    r->hist=(r->hist>>n)|(x<<(23-n));
-    y=(y<<r->residue)|r->partial;r->residue+=n;
-    if(r->residue>=8){
-        unsigned b=y&255;r->recent=(r->recent<<8)|b;r->hash=(r->hash^b)*16777619u;r->bytes++;
-        r->flags+=(b==0x7e);up_hdlc_byte(&r->hdlc,b);y>>=8;r->residue-=8;
+    unsigned y=up_gpa_field(&r->hist,x,n);
+    unsigned bits=r->residue+n;
+    y=(y<<r->residue)|r->partial;
+    if(bits>=8){
+        uint32_t hash=r->hash,recent=r->recent,flags=r->flags,bytes=r->bytes;
+        do{
+            unsigned b=y&255;recent=(recent<<8)|b;hash=(hash^b)*16777619u;bytes++;
+            flags+=(b==0x7e);up_hdlc_byte(&r->hdlc,b);y>>=8;bits-=8;
+        }while(bits>=8);
+        r->hash=hash;r->recent=recent;r->flags=flags;r->bytes=bytes;
     }
-    r->partial=y;
+    r->residue=bits;r->partial=y;
 }
 static inline unsigned pair_rank(unsigned a,unsigned b){return a<9-b?a:9-b;}
 static inline unsigned rank4(unsigned a,unsigned b,unsigned c,unsigned d){
@@ -95,30 +106,33 @@ static inline unsigned rank4(unsigned a,unsigned b,unsigned c,unsigned d){
 RX_HOT static unsigned up_bits_step_impl(up_bits_t *r){
     unsigned k=r->work;
     if(!k)return 0;
-    if(k<=4){
-        unsigned i=k-1,a=r->points[2*i],b=r->points[2*i+1];
-        if(a==65535||b==65535){r->bad++;r->work=0;return 1;}
-        unsigned za=(a>>9)&3,zb=(b>>9)&3;
-        unsigned v0=(i==0&&(r->epoch&7)==0)?(0x5feeu>>(r->epoch>>3))&1:0;
-        unsigned u0=(r->state&1)^v0;
-        if(((za^zb)&1)!=u0){r->trellis_bad++;r->work=0;return 1;}
-        unsigned ib=(((za-r->z)&3)<<1)|(((zb-za-u0)&3)>>1);
-        r->iq[i]=ib|((a&31)<<3)|((b&31)<<8);
-        r->z=za;r->state=up_trellis[r->state*16+up_label[(a>>11)*8+(b>>11)]];
+    if(k==1){
+        unsigned z=r->z,state=r->state;
+        unsigned v0=(r->epoch&7)==0?(0x5feeu>>(r->epoch>>3))&1:0;
+        for(unsigned i=0;i<4;i++){
+            unsigned a=r->points[2*i],b=r->points[2*i+1];
+            if(a==65535||b==65535){r->bad++;r->z=z;r->state=state;r->work=0;return 1;}
+            unsigned za=(a>>9)&3,zb=(b>>9)&3;
+            unsigned u0=(state&1)^v0;v0=0;
+            if(((za^zb)&1)!=u0){r->trellis_bad++;r->z=z;r->state=state;r->work=0;return 1;}
+            unsigned ib=(((za-z)&3)<<1)|(((zb-za-u0)&3)>>1);
+            r->iq[i]=ib|((a&31)<<3)|((b&31)<<8);
+            z=za;state=up_trellis[state*16+up_label[(a>>11)*8+(b>>11)]];
+        }
+        r->z=z;r->state=state;r->work=5;return 1;
     }else if(k==5){
         unsigned m[8];for(unsigned i=0;i<8;i++)m[i]=(r->points[i]&511)>>5;
         unsigned wa=m[0]+m[1]+m[2]+m[3],wb=m[4]+m[5]+m[6]+m[7];
         r->shell=up_z8[wa+wb]+up_pref4[wa*37+wb]+rank4(m[4],m[5],m[6],m[7])*up_g4[wa]+rank4(m[0],m[1],m[2],m[3]);
         if(r->shell>=(1u<<26)){r->bad++;r->work=0;return 1;}
-        field(r,r->shell,8);field(r,r->shell>>8,8);
+        field(r,r->shell,23);
     }else if(k==6){
-        field(r,r->shell>>16,8);field(r,r->shell>>24,2);
+        field(r,(r->shell>>23)|((uint32_t)r->iq[0]<<3)|((uint32_t)r->iq[1]<<16),23);
+    }else if(k==7){
+        field(r,(r->iq[1]>>7)|((uint32_t)r->iq[2]<<6)|((uint32_t)r->iq[3]<<19),23);
     }else{
-        unsigned v=r->iq[k-7];
-        field(r,v,8);field(r,v>>8,5);
-        if(k==10){
-            r->frames++;if(++r->epoch==112)r->epoch=0;r->work=0;return 1;
-        }
+        field(r,r->iq[3]>>4,9);
+        r->frames++;if(++r->epoch==112)r->epoch=0;r->work=0;return 1;
     }
     r->work++;return 1;
 }
@@ -147,13 +161,14 @@ COLD void up_bits_symbol(up_bits_t *r,unsigned i,unsigned q){
 /* Consume a complete set of hard decisions in one bounded work unit.
  * The FIFO contains only demodulated indices, never transmitter bits. */
 COLD void up_bits_frame(up_bits_t *r,const uint16_t *codes){
-    unsigned bad=0;
-    for(unsigned i=0;i<8;i++){
-        unsigned code=codes[i];
-        if(code==65535){bad++;continue;}
-        r->points[i]=up_inverse[(code>>6)*40+(code&63)];
-    }
-    r->bad+=bad;
-    if(!r->bad&&!r->trellis_bad)r->work=1;
+    /* The slicer has already looked up the inverse constellation point. */
+    if(r->bad||r->trellis_bad)return;
+    for(unsigned i=0;i<8;i++)r->points[i]=codes[i];
+    r->work=1;
+}
+COLD void up_bits_point(up_bits_t *r,unsigned code){
+    if(r->bad||r->trellis_bad)return;
+    r->points[r->pos++]=(uint16_t)code;
+    if(r->pos==8){r->pos=0;r->work=1;}
 }
 #endif

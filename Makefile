@@ -82,8 +82,9 @@ up_payload_source.h: gen_up_payload.py protocol_fixture_4.h
 	python3 gen_up_payload.py
 up_payload_expect.h: up_payload_source.h
 	@test -f $@ || python3 gen_up_payload.py
+# Overlay code must not jump via absolute ROM-address tables.
 $(BUILD)/up_bits.o: up_bits.c up_bits.h up_bits_tables.h up_hdlc_tables.h | $(BUILD)
-	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
+	$(CC_ARM) $(CFLAGS_ARM) -fno-jump-tables -c $< -o $@
 $(BUILD)/up_qam_rx.o: up_qam_rx.c up_qam_rx.h up_bits.h up_qam_tables.h $(FIXTURES) | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/primary_rx.o: primary_rx.c primary_rx.h cp_rx.h primary_rx_tables.h ja_rules.h dil_profiles.h | $(BUILD)

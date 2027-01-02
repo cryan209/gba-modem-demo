@@ -9,12 +9,13 @@
 #include "up_qam_tables.h"
 #if defined(__arm__) && !defined(__APPLE__)
 #define COLD __attribute__((section(".romtext"),noinline))
+#include "up_bits_tables.h"
 static const uint32_t (*active_fir)[19]=up_qam_fir;
 /* Demodulate actual line PCM first; the hard mapper and HDLC parser
- * consume only recovered constellation indices in a separate queue. */
+ * consume only recovered inverse constellation points in a separate queue. */
 #ifndef UP_DECISION_N
 #ifdef GBA_AUDIO_DMA
-#define UP_DECISION_N 4096u
+#define UP_DECISION_N 1024u
 #else
 #define UP_DECISION_N 8192u
 #endif
@@ -40,7 +41,7 @@ __attribute__((noinline)) unsigned up_qam_drain_decision(up_qam_rx_t *r){
     }
     unsigned code=decision_fifo[r->dec_read++&(UP_DECISION_N-1)];
     if(code==65535)r->bits.bad++;
-    else up_bits_symbol(&r->bits,code>>6,code&63);
+    else up_bits_point(&r->bits,code);
     return 1;
 }
 COLD void up_qam_cache(const uint32_t *p){active_fir=(const uint32_t (*)[19])p;}
@@ -160,7 +161,7 @@ static inline void up_symbol(up_qam_rx_t *r,int i,int q){
     if(a>-300&&a<300&&b>-300&&b<300){if(++r->silent>=8)r->failed=2;}else r->silent=0;
 #if defined(__arm__) && !defined(__APPLE__)
     unsigned code=65535;
-    if(valid){r->good++;code=(ix<<6)|iy;}
+    if(valid){r->good++;code=up_inverse[ix*40+iy];}
     else r->bad++;
     queue_decision(r,code);
 #else
