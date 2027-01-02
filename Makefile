@@ -28,7 +28,7 @@ INFO_OBJ = $(if $(filter 1,$(NEGOTIATE)),$(BUILD)/info_rx.o $(BUILD)/probe_rx.o 
 INFO_SRC = $(if $(filter 1,$(NEGOTIATE)),info_rx.c probe_rx.c sync_rx.c primary_rx.c pcm_train_rx.c dil_rx.c phase4_rx.c data_rx.c up_qam_rx.c up_bits.c,)
 DUPLEX_OBJ = $(if $(filter 1,$(DUPLEX)),$(BUILD)/duplex_call.o $(BUILD)/v21_rx.o $(INFO_OBJ),)
 DUPLEX_SRC = $(if $(filter 1,$(DUPLEX)),duplex_call.c v21_rx.c $(INFO_SRC),)
-FIXTURES = courier_dil_gain.h dil_profiles.h dil_profiles.inc protocol_fixture.h $(wildcard protocol_fixture_*.h) data_payload.h
+FIXTURES = up_tx.h up_tx_impl.h up_tx_tables.h up_bits_tables.h up_payload_source.h courier_dil_gain.h dil_profiles.h dil_profiles.inc protocol_fixture.h $(wildcard protocol_fixture_*.h) data_payload.h
 CFLAGS_ARM = $(DEMO_FLAGS) $(if $(filter 1,$(AUDIO_DMA)),-DGBA_AUDIO_DMA $(if $(filter 1,$(DMA_HALT)),-DGBA_DMA_HALT,),) --target=arm-none-eabi -mcpu=arm7tdmi -marm -O2 -ffreestanding -fno-builtin -fno-stack-protector -Wall -Wextra $(if $(filter 1,$(NEGOTIATE)),-ffunction-sections -fdata-sections,)
 .PHONY: all clean
 all: $(BUILD)/baud-modem.gba
@@ -145,7 +145,10 @@ $(BUILD)/test_cp_rx: test_cp_rx.c primary_rx.c modem_tones.c cp_rx.h primary_rx.
 	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_cp_rx.c primary_rx.c modem_tones.c -lm -o $@
 $(BUILD)/test_up_qam: test_up_qam.c modem_tones.c up_qam_rx.c up_bits.c up_payload_source.h up_payload_expect.h up_hdlc_tables.h up_varied.h up_qam_rx.h up_bits.h up_bits_tables.h up_hdlc_tables.h up_qam_tables.h $(FIXTURES) rrc_tables.h qpsk_fir.h probe_lut.h info_fir.h | $(BUILD)
 	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_up_qam.c modem_tones.c up_qam_rx.c up_bits.c -lm -o $@
-test-negotiation: $(BUILD)/test_up_qam $(BUILD)/test_cp_rx $(BUILD)/test_data_rx $(BUILD)/test_packed_mapper $(BUILD)/test_phase4_rx $(BUILD)/test_dil_rx $(BUILD)/test_negotiation $(BUILD)/test_info_rx $(BUILD)/test_probe_rx $(BUILD)/test_sync_rx $(BUILD)/test_primary_rx $(BUILD)/test_pcm_train_rx
+$(BUILD)/test_up_tx: test_up_tx.c $(FIXTURES) up_varied.h | $(BUILD)
+	$(CC) $(DEMO_FLAGS) -O2 -Wall -Wextra test_up_tx.c -o $@
+test-negotiation: $(BUILD)/test_up_tx $(BUILD)/test_up_qam $(BUILD)/test_cp_rx $(BUILD)/test_data_rx $(BUILD)/test_packed_mapper $(BUILD)/test_phase4_rx $(BUILD)/test_dil_rx $(BUILD)/test_negotiation $(BUILD)/test_info_rx $(BUILD)/test_probe_rx $(BUILD)/test_sync_rx $(BUILD)/test_primary_rx $(BUILD)/test_pcm_train_rx
+	$(BUILD)/test_up_tx
 	$(BUILD)/test_up_qam
 	$(BUILD)/test_cp_rx
 	$(BUILD)/test_negotiation

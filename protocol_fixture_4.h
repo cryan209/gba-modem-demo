@@ -287,6 +287,7 @@ static const int16_t UP_B1_IQ[128][2]={
 {-11333,17298},
 };
 #define UP_DATA_N 6400
+#if !defined(__arm__) || defined(__APPLE__)
 static const int16_t UP_DATA_IQ[6400][2] GBA_ROM_SYMBOLS={
 {596,10140},
 {-12526,-4175},
@@ -6689,6 +6690,7 @@ static const int16_t UP_DATA_IQ[6400][2] GBA_ROM_SYMBOLS={
 {-4175,-13719},
 {596,-4175},
 };
+#endif
 #define EXPECT_UP_COUNT 15330u
 #define EXPECT_UP_CRC UINT32_C(0xcfa81cc0)
 static const int16_t PP_IQ[48][2]={

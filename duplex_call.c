@@ -3,7 +3,7 @@
 #include "duplex_call.h"
 #include "protocol_fixture.h"
 #ifdef GBA_NEGOTIATE
-#define CALL_TAIL_MS 2400
+#define CALL_TAIL_MS 1600
 #include "data_payload.h"
 #include "dil_profiles.h"
 #else
@@ -447,7 +447,7 @@ __attribute__((noinline)) unsigned duplex_drain_up(duplex_call_t *s)
 {
     up_qam_rx_t *r=&s->up_qam;
     unsigned w=up_queue.write;
-    if(r->bits.work)return up_bits_step(&r->bits);
+    if(r->bits.work)return up_bits_active(&r->bits);
     if(r->symbol==128){
         r->next_q=stage_samples[UP_B1]*25+865;r->rot=0;
     }

@@ -10,6 +10,18 @@
 #pragma clang section rodata=".romsymbols"
 #endif
 #include "protocol_fixture.h"
+#ifdef GBA_DUPLEX
+#include "up_tx_impl.h"
+#include "up_payload_source.h"
+#if defined(__arm__) && !defined(__APPLE__)
+/* Only one caller/data transmitter on this cartridge. Host instances
+ * keep independent state for multi-peer tests. Avoid IWRAM pressure. */
+static up_tx_t gba_up_tx __attribute__((section(".ewram")));
+#define UP_TX(s) (&gba_up_tx)
+#else
+#define UP_TX(s) (&(s)->up_tx)
+#endif
+#endif
 #if defined(GBA_NEGOTIATE) || GBA_PROFILE==3
 #include "courier_dil_gain.h"
 #endif
@@ -28,6 +40,10 @@ unsigned dil_selection=4;
 #include "info_fir.h"
 #if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
 extern uint32_t __training_overlay_start[],__training_overlay_end[],__training_overlay_load[];
+extern uint32_t __up_tx_code_start[],__up_tx_code_end[],__up_rx_code_start[],__up_rx_code_end[];
+void up_bits_cache(const uint32_t *p);
+static unsigned (*active_tx_tick)(up_tx_t *,const uint8_t *,unsigned)=up_tx_tick;
+static void (*active_tx_symbol)(up_tx_t *,unsigned,int16_t *,int16_t *)=up_tx_symbol;
 extern const uint32_t up_qam_fir[25][19];
 void up_qam_cache(const uint32_t *p);
 static const int16_t (*active_rrc)[21]=rrc_primary;
@@ -36,8 +52,10 @@ unsigned tones_overlay_state,tones_overlay_words;
 __attribute__((section(".romtext"),noinline)) void tones_overlay_reset(void)
 {
     active_rrc=rrc_primary;up_qam_cache(&up_qam_fir[0][0]);
+    active_tx_tick=up_tx_tick;active_tx_symbol=up_tx_symbol;up_tx_reset(&gba_up_tx);up_bits_cache(0);
     if(tones_overlay_state){tones_overlay_state=1;tones_overlay_words=0;}
 }
+__attribute__((section(".romtext"),noinline)) unsigned tones_overlay_code_addr(void){return (unsigned)(uintptr_t)__up_tx_code_start;}
 __attribute__((section(".romtext"),noinline)) unsigned tones_overlay_capacity(void)
 {
     return (unsigned)(__training_overlay_end-__training_overlay_start);
@@ -52,7 +70,9 @@ __attribute__((section(".romtext"),noinline)) void tones_overlay_tick(void)
     if(tones_overlay_state!=1&&tones_overlay_state!=2)return;
     unsigned restoring=tones_overlay_state==1;
     unsigned coeff_words=sizeof(rrc_primary)/4;
-    unsigned data_words=coeff_words+sizeof(up_qam_fir)/4;
+    unsigned fir_words=coeff_words+sizeof(up_qam_fir)/4;
+    unsigned tx_words=fir_words+(__up_tx_code_end-__up_tx_code_start);
+    unsigned data_words=tx_words+(__up_rx_code_end-__up_rx_code_start);
     unsigned limit=restoring?capacity:data_words;
     if(capacity<data_words){tones_overlay_state=0;return;}
     unsigned p=tones_overlay_words,end=p+8;if(end>limit)end=limit;
@@ -61,8 +81,10 @@ __attribute__((section(".romtext"),noinline)) void tones_overlay_tick(void)
 
     const alias_word *src;
     if(restoring)src=__training_overlay_load+p;
-    else if(p<coeff_words)src=coeff+p;
-    else src=&up_qam_fir[0][0]+p-coeff_words;
+    else if(p<coeff_words){src=coeff+p;if(end>coeff_words)end=coeff_words;}
+    else if(p<fir_words){src=&up_qam_fir[0][0]+p-coeff_words;if(end>fir_words)end=fir_words;}
+    else if(p<tx_words){src=__up_tx_code_start+p-fir_words;if(end>tx_words)end=tx_words;}
+    else src=__up_rx_code_start+p-tx_words;
     for(;p<end;p++)__training_overlay_start[p]=*src++;
     tones_overlay_words=p;
     if(p==limit){
@@ -70,12 +92,18 @@ __attribute__((section(".romtext"),noinline)) void tones_overlay_tick(void)
         else{
             active_rrc=(const int16_t (*)[21])__training_overlay_start;
             up_qam_cache(__training_overlay_start+coeff_words);
+            uintptr_t code=(uintptr_t)(__training_overlay_start+fir_words);
+            active_tx_tick=(unsigned (*)(up_tx_t *,const uint8_t *,unsigned))(code+(uintptr_t)up_tx_tick-(uintptr_t)__up_tx_code_start);
+            active_tx_symbol=(void (*)(up_tx_t *,unsigned,int16_t *,int16_t *))(code+(uintptr_t)up_tx_symbol-(uintptr_t)__up_tx_code_start);
+            up_bits_cache(__training_overlay_start+tx_words);
             tones_overlay_state=3;
         }
     }
 }
 #else
 #define active_rrc rrc_primary
+#define active_tx_tick up_tx_tick
+#define active_tx_symbol up_tx_symbol
 #endif
 #define STEP(hz) ((uint32_t)(hz) << 19) /* 2^32 / 8192 */
 #define HALF UINT32_C(0x80000000)
@@ -189,6 +217,15 @@ void tones_enter(modem_tones_t *s,unsigned stage)
     if(stage==TRN1D||stage==TRN2D||stage==B1D) {s->scrambler=0;s->sign=0;}
     if(stage==UP_TRN||stage==UP_CPT) {s->up_scrambler=0;s->up_diff=0;}
     if(stage==DATA)s->flag_pos=0;
+#ifdef GBA_DUPLEX
+    #if !defined(GBA_NEGOTIATE) || !defined(__arm__) || defined(__APPLE__)
+    if(stage==UP_B1)up_tx_reset(UP_TX(s));
+#endif
+    if(stage==UP_DATA&&prev!=UP_B1){
+        up_tx_reset(UP_TX(s));
+        while(!UP_TX(s)->prepared)active_tx_tick(UP_TX(s),up_source,sizeof up_source);
+    }
+#endif
 }
 #if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
 __attribute__((section(".romtext"),noinline))
@@ -476,7 +513,7 @@ static void upstream_symbol(modem_tones_t *s,int16_t *re,int16_t *im)
     unsigned idx=0;
 #ifdef GBA_DUPLEX
     if(s->stage==UP_DATA) {
-        *re=UP_DATA_IQ[s->symbol_index][0];*im=UP_DATA_IQ[s->symbol_index][1];
+        active_tx_symbol(UP_TX(s),s->symbol_index,re,im);
     } else
 #endif
     if(s->stage==UP_B1) {
@@ -530,6 +567,14 @@ __attribute__((noinline)) static void qpsk_restore(modem_tones_t *s)
         s->hist.word[k]=iq[(a&1)|((b&1)<<1)];a>>=1;b>>=1;
     }
 }
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext"),noinline)) unsigned tones_prep_up(modem_tones_t *s){
+    if((s->stage>CJ&&s->stage!=CI&&s->stage!=UP_B1&&s->stage!=UP_DATA)||UP_TX(s)->prepared>=UP_DATA_N/8)return 0;
+    return active_tx_tick(UP_TX(s),up_source,sizeof up_source);
+}
+__attribute__((section(".romtext"),noinline)) unsigned tones_up_prepared(void){return gba_up_tx.prepared;}
+__attribute__((section(".romtext"),noinline)) unsigned tones_up_missed(void){return gba_up_tx.missed;}
+#endif
 static int shaped_next(modem_tones_t *s)
 {
     unsigned info=is_info(s->stage),n=21;
@@ -708,9 +753,20 @@ int8_t tones_render(modem_tones_t *s)
     case SD:case SD_BAR:case TRN1D:case JD:case JD_PRIME:case DIL:
     case RI:case RI_BAR:case TRN2D:case MP:case MPA:case ED:case B1D:case DATA:
         v=pcm_next(s);break;
+    case UP_B1:case UP_DATA:
+#ifdef GBA_DUPLEX
+        /* Prepare the next eight-symbol frame only in non-symbol
+         * samples (12–13 opportunities per mapping frame). */
+        #if !defined(GBA_NEGOTIATE) || !defined(__arm__) || defined(__APPLE__)
+        if(s->symbol_phase<RATE&&UP_TX(s)->prepared<UP_DATA_N/8&&
+           UP_TX(s)->prepared<UP_TX(s)->consumed+UP_TX_RING)
+            active_tx_tick(UP_TX(s),up_source,sizeof up_source);
+#endif
+#endif
+        /* fall through */
     case INFO_A0:case INFO_D0:case INFO_A1:case INFO_D1:
     case UP_S:case UP_SBAR:case UP_PP:case UP_TRN:case UP_JA:case UP_S2:
-    case UP_SBAR2:case UP_S3:case UP_SBAR3:case UP_CPT:case UP_CP:case UP_CPA:case UP_E:case UP_B1:case UP_DATA:
+    case UP_SBAR2:case UP_S3:case UP_SBAR3:case UP_CPT:case UP_CP:case UP_CPA:case UP_E:
         v=shaped_next(s);
         /* Ri continues from the digital side while the analogue side
          * transmits CPt. End on a six-symbol frame boundary. */

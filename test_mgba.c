@@ -64,12 +64,16 @@ static void screen(const color_t *v,const char *wav){
 #ifdef GBA_NEGOTIATE
 static int overlay_data_ok(struct mCore *core)
 {
-    if(read32(core,121)!=3||read32(core,122)!=1147||read32(core,123)<1147)return 0;
+    if(read32(core,121)!=3||read32(core,122)<=1147||read32(core,123)<read32(core,122))return 0;
     unsigned at=0x03000000;
     for(unsigned p=0;p<64;p++)for(unsigned k=0;k<21;k++,at+=2)
         if(core->busRead16(core,at)!=(uint16_t)rrc_primary[p][k])return 0;
     for(unsigned n=0;n<25;n++)for(unsigned k=0;k<19;k++,at+=4)
         if(core->busRead32(core,at)!=up_qam_fir[n][k])return 0;
+    unsigned src=read32(core,147),words=read32(core,122)-1147;
+    if(src<0x08000000||src>0x09ffffff||!words)return 0;
+    for(unsigned k=0;k<words;k++,at+=4)
+        if(core->busRead32(core,at)!=core->busRead32(core,src+4*k))return 0;
     return 1;
 }
 #endif
@@ -130,7 +134,7 @@ int main(int argc,char **argv) {
     uint32_t stage_blocks[STAGES]={0},stage_max[STAGES]={0};
     unsigned halted_frames=0,active_frames=0;
 #ifdef GBA_NEGOTIATE
-    uint32_t training[2048];unsigned training_n=0;
+    uint32_t training[2048];unsigned training_n=0,drain_done=0;
 #endif
     for(unsigned frame=0;frame<2400;frame++) {
         core->runFrame(core);
@@ -150,6 +154,7 @@ int main(int argc,char **argv) {
         }
         uint32_t current=read32(core,3);
 #ifdef GBA_NEGOTIATE
+        if(!drain_done&&read32(core,126)==6387&&!read32(core,132)&&read32(core,140)==UP_PAYLOAD_FRAMES)drain_done=read32(core,1);
         if(!training_n&&current==DIAL&&read32(core,0)==0x42415544&&read32(core,123)){
             training_n=read32(core,123);
             if(training_n>2048)return 9;
@@ -180,7 +185,7 @@ int main(int argc,char **argv) {
         unsigned left_level=read32(core,17),right_level=read32(core,18),load=read32(core,19);
         valid_ui &= left_level<=12 && right_level<=12 && load<=100;
         if(read32(core,34)==DIL&&signal_text(core,1,"DIL"))dil_label_frames++;
-        if(read32(core,33)==UP_DATA&&read32(core,34)==DATA&&signal_text(core,0,"31K TX FIXTURE")&&signal_text(core,1,"DATA 56K")){
+        if(read32(core,33)==UP_DATA&&read32(core,34)==DATA&&signal_text(core,0,"31K TX LIVE")&&signal_text(core,1,"DATA 56K")){
             data_label_frames++;if(data_label_frames==10)screen(video,argv[2]);
         }
         if(current==DIAL && left_level>0 && right_level==0 &&
@@ -246,12 +251,14 @@ int main(int argc,char **argv) {
     for(unsigned k=0;k<6;k++)oracle_ok &= core->busRead16(core,0x05000000+2*(143+k))==(31|(23<<5)|(8<<10));
     printf("ARM ED %u/%u B1 %u/%u data mask %x fail %u symbols %u bits %u frames %u bytes %u bad %u hash %08x stuffed %u bit hash %08x\n",
         read32(core,88),read32(core,89),read32(core,92),read32(core,93),read32(core,90),read32(core,91),read32(core,94),read32(core,95),read32(core,96),read32(core,97),read32(core,98),read32(core,99),read32(core,100),read32(core,101));
-    oracle_ok &= expected==0xb11acf39u && read32(core,88)==24&&!read32(core,89)&&read32(core,90)==3&&!read32(core,91)&&read32(core,92)==2016&&!read32(core,93)&&read32(core,94)==DATA_SAMPLES&&read32(core,95)==DATA_PAYLOAD_BITS&&read32(core,96)==DATA_PAYLOAD_FRAMES&&read32(core,97)==DATA_PAYLOAD_BYTES&&!read32(core,98)&&read32(core,99)==DATA_PAYLOAD_HASH&&read32(core,100)==DATA_PAYLOAD_STUFFED&&read32(core,101)==host.data.bit_hash;
+    oracle_ok &= expected==0xad397ce9u && read32(core,88)==24&&!read32(core,89)&&read32(core,90)==3&&!read32(core,91)&&read32(core,92)==2016&&!read32(core,93)&&read32(core,94)==DATA_SAMPLES&&read32(core,95)==DATA_PAYLOAD_BITS&&read32(core,96)==DATA_PAYLOAD_FRAMES&&read32(core,97)==DATA_PAYLOAD_BYTES&&!read32(core,98)&&read32(core,99)==DATA_PAYLOAD_HASH&&read32(core,100)==DATA_PAYLOAD_STUFFED&&read32(core,101)==host.data.bit_hash;
     printf("ARM upstream QAM B1 %u/%u, data %u/%u, hash %08x fail %u, queue peak %u pending %u\n",
       read32(core,124),read32(core,125),read32(core,126),read32(core,127),read32(core,128),read32(core,130),read32(core,131),read32(core,132));
     oracle_ok &= read32(core,124)==26&&!read32(core,125)&&read32(core,126)==6387&&!read32(core,127)&&read32(core,128)==UP_IQ_HASH&&!read32(core,130)&&!read32(core,132);
     printf("ARM upstream bits: %u frames %u bytes %u bad %u trellis %u flags hash %08x\n",read32(core,133),read32(core,134),read32(core,135),read32(core,136),read32(core,137),read32(core,138));
     oracle_ok &= read32(core,133)==798&&read32(core,134)==7780&&!read32(core,135)&&!read32(core,136)&&read32(core,137)==UP_RAW_FLAGS&&read32(core,138)==UP_RAW_HASH;
+    printf("ARM live TX %u mapped frames %u missed symbols, RX drained at %u samples\n",read32(core,145),read32(core,146),drain_done);
+    oracle_ok &= read32(core,145)==800&&!read32(core,146);
     printf("ARM upstream HDLC %u frames %u payload bytes %u bad hash %08x\n",read32(core,140),read32(core,141),read32(core,142),read32(core,143));
     oracle_ok &= read32(core,140)==UP_PAYLOAD_FRAMES&&read32(core,141)==UP_PAYLOAD_BYTES&&!read32(core,142)&&read32(core,143)==UP_PAYLOAD_HASH;
     printf("IWRAM cache %u words/%u region, exact data tables %s\n",read32(core,122),read32(core,123),overlay_data_ok(core)?"PASS":"FAIL");

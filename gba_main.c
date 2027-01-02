@@ -120,6 +120,7 @@ typedef struct {
     uint32_t up_b1_good,up_b1_bad,up_good,up_bad,up_hash,up_recent,up_failed,up_queue_peak,up_pending;
     uint32_t up_bits_frames,up_bits_bytes,up_bits_bad,up_bits_trellis_bad,up_bits_flags,up_bits_hash,up_bits_recent;
     uint32_t up_hdlc_frames,up_hdlc_bytes,up_hdlc_bad,up_hdlc_hash,up_hdlc_logged;
+    uint32_t up_tx_prepared,up_tx_missed,overlay_code_source;
 #endif
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
@@ -222,7 +223,7 @@ __attribute__((noinline)) static void signal_update(void)
         }
         if(name_pos[lane]<18){
             const char *name=now[lane]==STAGES?"ON HOOK":now[lane]==DONE?"SILENCE":
-                now[lane]==UP_DATA?"31K TX FIXTURE":stage_name[now[lane]];
+                now[lane]==UP_DATA?"31K TX LIVE":stage_name[now[lane]];
             unsigned p=name_pos[lane];
             char ch=' ';
             for(unsigned i=0;i<=p&&name[i];i++)if(i==p)ch=name[i];
@@ -312,7 +313,7 @@ __attribute__((section(".romtext"),noinline)) static void receiver_panel_update(
     DEBUG.pp_crc=tones.pp_crc;DEBUG.trn_crc=tones.trn_crc;
     DEBUG.cp_mask=tones.cp_mask;DEBUG.cp_failed=tones.cp_failed;
     DEBUG.overlay_state=tones_overlay_state;DEBUG.overlay_words=tones_overlay_words;
-    DEBUG.overlay_capacity=tones_overlay_capacity();
+    DEBUG.overlay_capacity=tones_overlay_capacity();DEBUG.overlay_code_source=tones_overlay_code_addr();
     if(tones.up_qam_active){
         DEBUG.up_b1_good=tones.up_qam.b1_good;DEBUG.up_b1_bad=tones.up_qam.b1_bad;
         DEBUG.up_good=tones.up_qam.good;DEBUG.up_bad=tones.up_qam.bad;
@@ -320,6 +321,7 @@ __attribute__((section(".romtext"),noinline)) static void receiver_panel_update(
         DEBUG.up_failed=tones.up_qam.failed;DEBUG.up_queue_peak=up_queue.peak;DEBUG.up_pending=up_queue.write-up_queue.read;
         DEBUG.up_bits_frames=tones.up_qam.bits.frames;DEBUG.up_bits_bytes=tones.up_qam.bits.bytes;DEBUG.up_bits_bad=tones.up_qam.bits.bad;DEBUG.up_bits_trellis_bad=tones.up_qam.bits.trellis_bad;DEBUG.up_bits_flags=tones.up_qam.bits.flags;DEBUG.up_bits_hash=tones.up_qam.bits.hash;DEBUG.up_bits_recent=tones.up_qam.bits.recent;
         DEBUG.up_hdlc_frames=tones.up_qam.bits.hdlc.frames;DEBUG.up_hdlc_bytes=tones.up_qam.bits.hdlc.bytes;DEBUG.up_hdlc_bad=tones.up_qam.bits.hdlc.bad;DEBUG.up_hdlc_hash=tones.up_qam.bits.hdlc.hash;
+        DEBUG.up_tx_prepared=tones_up_prepared();DEBUG.up_tx_missed=tones_up_missed();
     }else {DEBUG.up_hdlc_frames=DEBUG.up_hdlc_bytes=DEBUG.up_hdlc_bad=DEBUG.up_hdlc_hash=0;DEBUG.up_bits_frames=DEBUG.up_bits_bytes=DEBUG.up_bits_bad=DEBUG.up_bits_trellis_bad=DEBUG.up_bits_flags=DEBUG.up_bits_hash=DEBUG.up_bits_recent=0;DEBUG.up_b1_good=DEBUG.up_b1_bad=DEBUG.up_good=DEBUG.up_bad=DEBUG.up_hash=DEBUG.up_recent=DEBUG.up_failed=DEBUG.up_queue_peak=DEBUG.up_pending=0;}
     for(unsigned k=0;k<3;k++)DEBUG.cp_body[k]=tones.cp_body[k];
     DEBUG.ja_frames=tones.ja_frames;DEBUG.ja_bad=tones.ja_bad;DEBUG.ja_hash=tones.ja_hash;PAL[151]=tones.ja_frames?LIT_L:DIM;
@@ -960,7 +962,9 @@ void gba_main(void)
             )signal_update();
 #endif
 #if defined(GBA_NEGOTIATE) && !defined(GBA_AUDIO_DMA)
-        while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-began)<5300&&tones.stage!=DONE)
+        if(tones.stage!=DONE)
+            while((uint16_t)(TM2D-began)<4700&&tones_prep_up(&tones.caller.m)){}
+        while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-began)<6000&&tones.stage!=DONE)
             if(!duplex_drain_up(&tones))break;
 #endif
         uint32_t elapsed=(uint16_t)(TM2D-began);
@@ -973,10 +977,13 @@ void gba_main(void)
 #ifdef GBA_NEGOTIATE
         /* DMA owns the actual 16-sample deadline. Use leftover batch
          * time to demodulate the queued upstream waveform, after audio. */
-        if(up_queue.read!=up_queue.write&&tones.stage!=DONE){
+        if(tones.stage!=DONE&&(up_queue.read!=up_queue.write||
+            tones.caller.m.stage<=CJ||tones.caller.m.stage==CI||tones.caller.m.stage==UP_B1||tones.caller.m.stage==UP_DATA)){
             unsigned drain_start=TM2D;
+            if(tones.caller.m.stage<=CJ||tones.caller.m.stage==CI||tones.caller.m.stage==UP_B1||tones.caller.m.stage==UP_DATA)
+                while((uint16_t)(TM2D-batch_began)<(tones.caller.m.stage==UP_B1||tones.caller.m.stage==UP_DATA?29900:28000)&&tones_prep_up(&tones.caller.m)){}
             if((uint16_t)(TM2D-batch_began)<28600)signal_update();
-            while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-batch_began)<28500&&tones.stage!=DONE)
+            while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-batch_began)<29900&&tones.stage!=DONE)
                 if(!duplex_drain_up(&tones))break;
             unsigned used=(uint16_t)(TM2D-drain_start);
             meter_cycles+=used;sum_cycles+=used;

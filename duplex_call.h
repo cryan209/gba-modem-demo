@@ -55,11 +55,7 @@ typedef struct {
 #endif
 } duplex_call_t;
 #if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
-#ifdef GBA_AUDIO_DMA
-#define UP_QUEUE_N 16384u
-#else
 #define UP_QUEUE_N 32768u
-#endif
 typedef struct {unsigned write,read,peak;} up_queue_t;
 extern up_queue_t up_queue;
 unsigned duplex_drain_up(duplex_call_t *s);

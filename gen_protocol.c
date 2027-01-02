@@ -217,8 +217,7 @@ int main(int argc,char **argv) {
     up(a,cpn-1);v90_analogue_tx_mp_prime_seen(a);up(a,1);
     assert(v90_analogue_tx_stage(a)==V90A_TX_E);
     up(a,10);assert(v90_analogue_tx_data_due(a));v90_analogue_tx_free(a);
-    /* B1's V.34 shell/trellis mapper is not ported to GBA yet. B1 is a
-     * finite all-ones training vector; export its actual normalized
+    /* B1 remains a finite all-ones training vector. Export its actual normalized
      * CONSTELLATION POINTS, not audio, for the on-device RRC modulator. */
     unsigned flag_position=0;
     v34_state_t *v=v34_init(NULL,3200,31200,true,true,payload_bit,&flag_position,NULL,NULL);
@@ -235,10 +234,10 @@ int main(int argc,char **argv) {
     }
     puts("};");
     if(profile==4){
-        /* Finite native V.34 mapping fixture, NOT a PCM waveform. ARM7
-         * generates the actual waveform from coordinates through its RRC. */
+        /* Native V.34 coordinate oracle for host tests only. ARM7 now
+         * maps packed payload bits itself. */
         const int ns=6400;
-        printf("#define UP_DATA_N %d\nstatic const int16_t UP_DATA_IQ[%d][2] GBA_ROM_SYMBOLS={\n",ns,ns);
+        printf("#define UP_DATA_N %d\n#if !defined(__arm__) || defined(__APPLE__)\nstatic const int16_t UP_DATA_IQ[%d][2] GBA_ROM_SYMBOLS={\n",ns,ns);
         for(int i=0;i<ns;i++){
             complexf_t z=v->tx.current_getbaud(v);
             int re=(int)lrintf(z.re*16383/4.4843f),im=(int)lrintf(z.im*16383/4.4843f);
@@ -248,7 +247,7 @@ int main(int argc,char **argv) {
             up_crc=(up_crc^(uint16_t)(int16_t)im)*16777619u;up_count++;
         }
         assert(flag_position>60000);
-        puts("};");
+        puts("};\n#endif");
     }
     v34_free(v);
     printf("#define EXPECT_UP_COUNT %uu\n#define EXPECT_UP_CRC UINT32_C(0x%08x)\n",up_count,up_crc);

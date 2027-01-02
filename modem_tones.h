@@ -1,6 +1,9 @@
 #ifndef GBA_MODEM_TONES_H
 #define GBA_MODEM_TONES_H
 #include <stdint.h>
+#if defined(GBA_DUPLEX) && (!defined(__arm__) || defined(__APPLE__))
+#include "up_tx.h"
+#endif
 #define RATE 8192u
 #define MS(n) (((n)*RATE+500u)/1000u)
 /* Scripted mono presentation of both sides; individual waveform
@@ -22,6 +25,9 @@ typedef struct {
     int line_value; /* signed simulated line PCM, not the monitor waveform */
 #endif
     unsigned dil_sp,dil_tp;
+#if defined(GBA_DUPLEX) && (!defined(__arm__) || defined(__APPLE__))
+    up_tx_t up_tx;
+#endif
     uint8_t dframe[6];
     uint32_t qpsk_i,qpsk_q;
     unsigned qpsk_run;
@@ -34,6 +40,10 @@ void tones_overlay_reset(void);
 void tones_overlay_tick(void);
 void tones_overlay_begin_data(void);
 unsigned tones_overlay_capacity(void);
+unsigned tones_overlay_code_addr(void);
+unsigned tones_prep_up(modem_tones_t *s);
+unsigned tones_up_prepared(void);
+unsigned tones_up_missed(void);
 #endif
 void tones_reset(modem_tones_t *s);
 int8_t tones_next(modem_tones_t *s);

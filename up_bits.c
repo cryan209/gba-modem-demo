@@ -2,9 +2,11 @@
 #if defined(__arm__) && !defined(__APPLE__)
 #define UP_QAM_STORAGE __attribute__((section(".romsymbols")))
 #define COLD __attribute__((section(".romtext"),noinline))
+#define RX_HOT __attribute__((section(".rxhot"),minsize,noinline))
 #else
 #define UP_QAM_STORAGE
 #define COLD
+#define RX_HOT
 #endif
 #include "up_bits_tables.h"
 #include "up_hdlc_tables.h"
@@ -40,7 +42,7 @@ static inline void hdlc_consume(up_hdlc_t *r,unsigned x,unsigned n){
     }
     r->byte=b;r->bit_count=n;
 }
-COLD static void hdlc_flag(up_hdlc_t *r){
+RX_HOT static void hdlc_flag(up_hdlc_t *r){
     if(r->sync&&(r->frame_bytes||r->bit_count||r->aborted)){
         if(!r->aborted&&r->frame_bytes>=2&&!r->bit_count&&r->crc==0xf0b8){
             up_hdlc_log[r->frames&31]=r->recent;
@@ -51,7 +53,7 @@ COLD static void hdlc_flag(up_hdlc_t *r){
     r->ones=r->byte=r->bit_count=r->aborted=0;r->frame_bytes=0;
     r->crc=65535;r->working_hash=r->hash;r->sync=1;r->recent=0;
 }
-COLD void up_hdlc_byte(up_hdlc_t *r,unsigned b){
+RX_HOT void up_hdlc_byte(up_hdlc_t *r,unsigned b){
     unsigned n=r->raw_count+8,x=r->raw|((b&255)<<r->raw_count);
     unsigned span=n-7;
     unsigned flags=(x>>1)&(x>>2)&(x>>3)&(x>>4)&(x>>5)&(x>>6)&~x&~(x>>7)&((1u<<span)-1);
@@ -71,7 +73,7 @@ COLD void up_bits_init(up_bits_t *r){
 }
 /* Given chronological LSB-first scrambled bits, descramble up to eight
  * at once. The 23-bit register is stored oldest bit first. */
-static inline void field(up_bits_t *r,uint32_t x,unsigned n){
+RX_HOT static void field(up_bits_t *r,uint32_t x,unsigned n){
     uint32_t mask=(1u<<n)-1;x&=mask;
     unsigned y=(x^r->hist^(r->hist>>18)^(x<<5))&mask;
     r->hist=(r->hist>>n)|(x<<(23-n));
@@ -90,7 +92,7 @@ static inline unsigned rank4(unsigned a,unsigned b,unsigned c,unsigned d){
 /* No non-linear encoder or precoding on this negotiated fixture.
  * Validate hard trellis branches, then invert shell and differential
  * mapping. This is not a soft Viterbi decoder. */
-COLD unsigned up_bits_step(up_bits_t *r){
+RX_HOT static unsigned up_bits_step_impl(up_bits_t *r){
     unsigned k=r->work;
     if(!k)return 0;
     if(k<=4){
@@ -120,6 +122,16 @@ COLD unsigned up_bits_step(up_bits_t *r){
     }
     r->work++;return 1;
 }
+#if defined(__arm__) && !defined(__APPLE__)
+extern const uint32_t __up_rx_code_start[];
+unsigned (*up_bits_active)(up_bits_t *)=up_bits_step_impl;
+COLD void up_bits_cache(const uint32_t *p){
+    up_bits_active=p?(unsigned (*)(up_bits_t *))((uintptr_t)p+(uintptr_t)up_bits_step_impl-(uintptr_t)__up_rx_code_start):up_bits_step_impl;
+}
+COLD unsigned up_bits_step(up_bits_t *r){return up_bits_active(r);}
+#else
+unsigned up_bits_step(up_bits_t *r){return up_bits_step_impl(r);}
+#endif
 COLD void up_bits_symbol(up_bits_t *r,unsigned i,unsigned q){
     if(r->bad||r->trellis_bad)return;
     r->points[r->pos++]=up_inverse[i*40+q];

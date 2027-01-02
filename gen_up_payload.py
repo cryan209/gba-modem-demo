@@ -30,8 +30,8 @@ assert len(bits)<62240
 while len(bits)<62400: bits+=octet(126)
 bits=bits[:62400]
 raw=bytes(sum(bits[i+j]<<j for j in range(8)) for i in range(0,len(bits),8))
-Path('up_payload_source.h').write_text('/* Generated HDLC input for native TX fixture generation only. */\n'
-    '#include <stdint.h>\nstatic const uint8_t up_source[]={\n'+
+Path('up_payload_source.h').write_text('/* Generated packed HDLC input for live and reference transmitters. */\n'
+    '#include <stdint.h>\n#if defined(__arm__) && !defined(__APPLE__)\n#define UP_SOURCE_STORAGE __attribute__((section(".romsymbols")))\n#else\n#define UP_SOURCE_STORAGE\n#endif\nstatic const uint8_t up_source[] UP_SOURCE_STORAGE={\n'+
     '\n'.join(','.join(f'0x{x:02x}' for x in raw[i:i+24])+',' for i in range(0,len(raw),24))+'\n};\n')
 Path('up_payload_expect.h').write_text('/* Independent source-side reference (tests only). */\n'
     f'#define UP_PAYLOAD_FRAMES 28u\n#define UP_PAYLOAD_BYTES {len(payload)}u\n#define UP_PAYLOAD_HASH 0x{fnv(payload):08x}u\n'
