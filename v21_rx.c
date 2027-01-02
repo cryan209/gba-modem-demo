@@ -32,7 +32,7 @@ V21_COLD void v21_rx_init_profile(v21_rx_t *s,unsigned high,unsigned rate,unsign
 __attribute__((section(".romtext"),noinline))
 #endif
 V21_COLD void v21_rx_init(v21_rx_t *s,unsigned high){v21_rx_init_profile(s,high,8192,8);}
-static void accept_byte(v21_rx_t *s,unsigned byte)
+V21_COLD static void accept_byte(v21_rx_t *s,unsigned byte)
 {
     if(s->frame_pos==0){
         /* V.8 CI has two bytes; CM/JM uses the configured six- or eight-byte profile.

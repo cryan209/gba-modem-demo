@@ -13,7 +13,7 @@
 #ifdef GBA_NEGOTIATE
 #include "data_payload.h"
 #include "rrc_tables.h"
-extern const uint16_t gba_crc8[256],gba_unstuff[6][128];
+extern const uint32_t up_qam_fir[25][19];
 #endif
 #ifdef GBA_DUPLEX
 #include "font5x7.h"
@@ -63,13 +63,12 @@ static void screen(const color_t *v,const char *wav){
 #ifdef GBA_NEGOTIATE
 static int overlay_data_ok(struct mCore *core)
 {
-    if(read32(core,121)!=3||read32(core,122)!=1184||read32(core,123)<1184)return 0;
+    if(read32(core,121)!=3||read32(core,122)!=1147||read32(core,123)<1147)return 0;
     unsigned at=0x03000000;
     for(unsigned p=0;p<64;p++)for(unsigned k=0;k<21;k++,at+=2)
         if(core->busRead16(core,at)!=(uint16_t)rrc_primary[p][k])return 0;
-    for(unsigned k=0;k<256;k++,at+=2)if(core->busRead16(core,at)!=gba_crc8[k])return 0;
-    for(unsigned n=0;n<6;n++)for(unsigned k=0;k<128;k++,at+=2)
-        if(core->busRead16(core,at)!=gba_unstuff[n][k])return 0;
+    for(unsigned n=0;n<25;n++)for(unsigned k=0;k<19;k++,at+=4)
+        if(core->busRead32(core,at)!=up_qam_fir[n][k])return 0;
     return 1;
 }
 #endif
@@ -247,6 +246,9 @@ int main(int argc,char **argv) {
     printf("ARM ED %u/%u B1 %u/%u data mask %x fail %u symbols %u bits %u frames %u bytes %u bad %u hash %08x stuffed %u bit hash %08x\n",
         read32(core,88),read32(core,89),read32(core,92),read32(core,93),read32(core,90),read32(core,91),read32(core,94),read32(core,95),read32(core,96),read32(core,97),read32(core,98),read32(core,99),read32(core,100),read32(core,101));
     oracle_ok &= expected==0x452c4ae7u && read32(core,88)==24&&!read32(core,89)&&read32(core,90)==3&&!read32(core,91)&&read32(core,92)==2016&&!read32(core,93)&&read32(core,94)==DATA_SAMPLES&&read32(core,95)==DATA_PAYLOAD_BITS&&read32(core,96)==DATA_PAYLOAD_FRAMES&&read32(core,97)==DATA_PAYLOAD_BYTES&&!read32(core,98)&&read32(core,99)==DATA_PAYLOAD_HASH&&read32(core,100)==DATA_PAYLOAD_STUFFED&&read32(core,101)==host.data.bit_hash;
+    printf("ARM upstream QAM B1 %u/%u, data %u/%u, hash %08x fail %u, queue peak %u pending %u\n",
+      read32(core,124),read32(core,125),read32(core,126),read32(core,127),read32(core,128),read32(core,130),read32(core,131),read32(core,132));
+    oracle_ok &= read32(core,124)==26&&!read32(core,125)&&read32(core,126)==6387&&!read32(core,127)&&read32(core,128)==0x4fd721bfu&&!read32(core,130)&&!read32(core,132);
     printf("IWRAM cache %u words/%u region, exact data tables %s\n",read32(core,122),read32(core,123),overlay_data_ok(core)?"PASS":"FAIL");
     oracle_ok &= training_n&&overlay_data_ok(core);
     printf("ARM upstream CP mask %x fail %u headers %08x %08x %08x\n",read32(core,115),read32(core,116),read32(core,117),read32(core,118),read32(core,119));
@@ -333,7 +335,7 @@ int main(int argc,char **argv) {
     }
 #ifdef GBA_NEGOTIATE
     printf("IWRAM restored all %u training words and reacquired data cache: %s\n",training_n,restored==1&&overlay_data_ok(core)?"PASS":"FAIL");
-    ok &= restored==1&&overlay_data_ok(core);
+    ok &= restored==1&&overlay_data_ok(core)&&read32(core,124)==26&&read32(core,126)==6387&&read32(core,128)==0x4fd721bf&&!read32(core,132);
 #endif
     ok &= read32(core,5)==3 && read32(core,1)==count && read32(core,2)==expected
        && read32(core,4)==0 && read32(core,3)==DONE
@@ -527,6 +529,24 @@ int main(int argc,char **argv) {
         }
         int good=read32(core,116)==k+1&&read32(core,115)==(1u<<k)-1&&read32(core,90)==0&&read32(core,3)==DONE&&read32(core,4)==0;
         printf("ARM upstream CP %u muted: progression blocked %s\n",k,good?"PASS":"FAIL");ok &= good;
+    }
+    for(unsigned k=0;k<2;k++){
+        const call_event_t *e=&host.caller.e[23+k];
+        core->reset(core);core->setKeys(core,0);
+        unsigned target=e->start+4;
+        for(unsigned i=0;i<1800&&read32(core,1)+200<target;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+        }
+        for(unsigned i=0;i<1000000&&read32(core,1)<target;i++)core->step(core);
+        core->setKeys(core,0x200);
+        for(unsigned i=0;i<250;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+            if(read32(core,130))break;
+        }
+        int good=read32(core,130)&&read32(core,3)==DONE&&read32(core,4)==0;
+        printf("ARM upstream QAM %s muted: %s\n",k?"data":"B1",good?"PASS":"FAIL");ok &= good;
     }
     core->setKeys(core,0);
 #endif

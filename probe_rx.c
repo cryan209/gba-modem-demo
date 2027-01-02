@@ -13,7 +13,7 @@ COLD void probe_rx_init(probe_rx_t *r)
     r->group=r->pos=r->done=0;
     for(unsigned n=0;n<5;n++)r->a[n]=r->b[n]=0;
 }
-void probe_rx_push(probe_rx_t *r,int sample)
+COLD void probe_rx_push(probe_rx_t *r,int sample)
 {
     if(r->done)return;
     unsigned offset=r->group*5;

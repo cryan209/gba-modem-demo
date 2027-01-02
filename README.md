@@ -1473,3 +1473,51 @@ IWRAM was tested but not retained because it was slightly slower than
 the existing MAC loop plus fast coefficients. This establishes safe
 phase-specific IWRAM reuse rather than a major immediate speedup.
 All waveform hashes and aligned actual speaker samples remain exact.
+
+## Upstream 40-level QAM symbol reception (v0.27.0)
+
+The full-call cartridge now passes an independent signed-16-bit
+virtual line from the caller's RRC/carrier synthesis to an actual
+upstream receiver. The speaker still gets exactly the previous
+8-bit monitor output. The receiver never receives the transmitted
+data symbols or flag bits.
+
+A regularized nominal clean-line polyphase inverse filter has
+19 taps and 25 fractional sample centers. Its generated Q8
+complex weights are derived from the pulse shaper and carrier
+model with every neighboring symbol treated as unknown. They fit
+in 1,900 bytes. Signed long MACs pack the independent I/Q sums
+with verified bounds. The receiver estimates complex gain using
+the known B1 training sequence, then checks 26 held-out B1 symbols.
+A seven-symbol carrier rotation table composed with the measured
+gain avoids repeated oscillator calculations in data mode. The
+final ten B1 symbols are not qualified across the intentionally
+rephased B1/data stage boundary.
+
+The post-CP IWRAM overlay now contains 2,688 bytes of transmit RRC
+coefficients and 1,900 bytes of upstream receive filters, rather
+than the downstream CRC/unstuff tables. All 1,147 data-table words
+and all overwritten training code are checked at runtime by mGBA.
+
+* Native actual fixed-point source: 26 held-out B1 and 6,387 data
+  constellation points exact. Of the 6,400 transmitted data points,
+  the last 13 are not observable before the scripted source stops
+  emitting its pulse-shaper tail.
+* Independent arbitrary QAM transmitter: 16 carrier phase/gain
+  variations, 7,984 exact data decisions; 32 B1/data mute controls.
+* Actual ARM: 6,387 exact coordinates, FNV `4fd721bf`, zero
+  incorrect or pending symbols at completion. B1/data mute
+  individually stops the receiver. Select logs actual upstream I/Q
+  coordinates, not invented decoded bytes.
+
+The receiver is **buffered**, not yet a zero-latency V.34 demodulator.
+Audio production has priority and the receiver processes queued
+symbol windows from the signed waveform in the remaining audio
+budget, catching up in the existing final silence. In mGBA the
+default DMA/Halt build peaks with 5,715 queued samples (about 0.70 s
+of source audio), consumes the entire queue before DONE, and has no
+missed audio deadlines. The polling fallback uses a larger buffer
+and is more delayed. Default full-call mean DMA CPU is 55.75% and
+peak is 97.56%; all output modes produce the same aligned audio.
+The upstream shell/trellis/bitstream decode and general adaptive
+telephone-line equalization still need to be implemented.

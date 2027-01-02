@@ -109,6 +109,10 @@ void duplex_reset(duplex_call_t *s)
     dil_rx_init(&s->dil);
     s->p4_index=s->p4_active=0;
     s->data_active=s->data_mask=s->data_failed=s->cp_mask=s->cp_failed=0;
+    s->up_qam_active=0;
+#if defined(__arm__) && !defined(__APPLE__)
+    up_queue.write=up_queue.read=up_queue.peak=0;
+#endif
     for(unsigned i=0;i<3;i++)s->cp_body[i]=0;
     s->v8_end=UINT32_MAX;
     s->end=t+MS(12000);
@@ -242,6 +246,10 @@ static void receive_sync(duplex_call_t *s,int8_t left,int8_t right)
 /* PP calibrates gain from received symbols; verify held-out PP symbols,
  * then descramble directly sliced TRN without source state. */
 __attribute__((noinline))
+
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext")))
+#endif
 static void receive_primary(duplex_call_t *s,int8_t left)
 {
     unsigned n=s->primary_mask?1:0,t=s->t-1;
@@ -269,6 +277,10 @@ static void receive_primary(duplex_call_t *s,int8_t left)
 __attribute__((minsize))
 #endif
 __attribute__((noinline))
+
+#if defined(__arm__) && !defined(__APPLE__)
+__attribute__((section(".romtext")))
+#endif
 static void receive_ja(duplex_call_t *s,int8_t left)
 {
     unsigned t=s->t-1,start=s->caller.e[14].start;
@@ -415,6 +427,65 @@ static void receive_data(duplex_call_t *s)
     if(s->data_failed){s->end=s->t;s->stage=DONE;}
 }
 
+/* Qualification consumes only actual line samples. On ARM, an EWRAM
+ * FIFO lets the receiver borrow spare cycles without delaying audio. */
+static inline void up_qualified(duplex_call_t *s)
+{
+    if(s->up_qam.failed||(s->up_qam.symbol>=118&&(s->up_qam.b1_bad||s->up_qam.b1_good!=26))){
+        s->up_qam.failed=1;s->end=s->t;s->stage=DONE;
+    }
+}
+#if defined(__arm__) && !defined(__APPLE__)
+up_queue_t up_queue;
+static int16_t up_queue_pcm[UP_QUEUE_N+19] __attribute__((section(".ewram")));
+__attribute__((noinline)) unsigned duplex_drain_up(duplex_call_t *s)
+{
+    up_qam_rx_t *r=&s->up_qam;
+    unsigned w=up_queue.write;
+    if(r->symbol==128){
+        r->next_q=stage_samples[UP_B1]*25+865;r->rot=0;
+    }
+    unsigned n=(r->next_q+24)/25;
+    if(n>=w){
+        if(w>=stage_samples[UP_B1]+stage_samples[UP_DATA])up_queue.read=w;
+        return 0;
+    }
+    unsigned frac=n*25-r->next_q,idx=n&(UP_QUEUE_N-1);
+    /* A 19-sample mirrored tail keeps a reverse read contiguous at wrap. */
+    if(idx<18)idx+=UP_QUEUE_N;
+    up_qam_observe(r,&up_queue_pcm[idx],frac);
+    r->next_q+=64;
+    up_queue.read=n-18;
+    up_qualified(s);
+    return 1;
+}
+
+#endif
+__attribute__((noinline)) static void receive_up_qam(duplex_call_t *s)
+{
+    unsigned t=s->t-1;
+    if(t==s->caller.e[23].start){
+        up_qam_init(&s->up_qam);s->up_qam_active=1;
+#if defined(__arm__) && !defined(__APPLE__)
+        up_queue.write=up_queue.read=up_queue.peak=0;
+#endif
+    }
+    int sample=(s->mute&1)?0:s->caller.m.line_value;
+#if defined(__arm__) && !defined(__APPLE__)
+    unsigned w=up_queue.write,lag=w-up_queue.read;
+    if(lag>=UP_QUEUE_N){s->up_qam.failed=1;s->end=s->t;s->stage=DONE;return;}
+    if(sample< -16384||sample>=16384){s->up_qam.failed=1;s->end=s->t;s->stage=DONE;return;}
+    unsigned idx=w&(UP_QUEUE_N-1);int16_t v=(int16_t)(sample>>4);
+    up_queue_pcm[idx]=v;if(idx<19)up_queue_pcm[idx+UP_QUEUE_N]=v;
+    up_queue.write=w+1;
+    if(lag+1>up_queue.peak)up_queue.peak=lag+1;
+#else
+    if(t==s->caller.e[24].start)up_qam_data(&s->up_qam);
+    up_qam_push(&s->up_qam,sample);
+    up_qualified(s);
+#endif
+}
+
 #endif
 static int8_t lane_sample(call_lane_t *lane,uint32_t t,unsigned *active)
 {
@@ -488,6 +559,10 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
         }
 #endif
     }
+#ifdef GBA_NEGOTIATE
+    if(s->cp_mask==7&&s->stage!=DONE&&a&&(s->caller.m.stage==UP_B1||s->caller.m.stage==UP_DATA))
+        receive_up_qam(s);
+#endif
     s->source_symbols=s->answer.m.source_symbols;s->source_crc=s->answer.m.source_crc;
     s->up_symbols=s->caller.m.up_symbols;s->up_crc=s->caller.m.up_crc;
     s->dil_crc=s->answer.m.dil_crc;

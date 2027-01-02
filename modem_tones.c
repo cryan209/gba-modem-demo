@@ -28,14 +28,14 @@ unsigned dil_selection=4;
 #include "info_fir.h"
 #if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
 extern uint32_t __training_overlay_start[],__training_overlay_end[],__training_overlay_load[];
-extern const uint16_t gba_crc8[256],gba_unstuff[6][128];
-void data_overlay_tables(const uint16_t *crc,const uint16_t *unstuff);
+extern const uint32_t up_qam_fir[25][19];
+void up_qam_cache(const uint32_t *p);
 static const int16_t (*active_rrc)[21]=rrc_primary;
 /* 0: training ready, 1: restoring training, 2: copying data tables, 3: data tables ready. */
 unsigned tones_overlay_state,tones_overlay_words;
 __attribute__((section(".romtext"),noinline)) void tones_overlay_reset(void)
 {
-    active_rrc=rrc_primary;data_overlay_tables(gba_crc8,&gba_unstuff[0][0]);
+    active_rrc=rrc_primary;up_qam_cache(&up_qam_fir[0][0]);
     if(tones_overlay_state){tones_overlay_state=1;tones_overlay_words=0;}
 }
 __attribute__((section(".romtext"),noinline)) unsigned tones_overlay_capacity(void)
@@ -52,27 +52,24 @@ __attribute__((section(".romtext"),noinline)) void tones_overlay_tick(void)
     if(tones_overlay_state!=1&&tones_overlay_state!=2)return;
     unsigned restoring=tones_overlay_state==1;
     unsigned coeff_words=sizeof(rrc_primary)/4;
-    unsigned crc_words=sizeof(gba_crc8)/4;
-    unsigned data_words=coeff_words+crc_words+sizeof(gba_unstuff)/4;
+    unsigned data_words=coeff_words+sizeof(up_qam_fir)/4;
     unsigned limit=restoring?capacity:data_words;
     if(capacity<data_words){tones_overlay_state=0;return;}
     unsigned p=tones_overlay_words,end=p+8;if(end>limit)end=limit;
     typedef uint32_t alias_word __attribute__((may_alias));
     const alias_word *coeff=(const alias_word*)rrc_primary;
-    const alias_word *crc=(const alias_word*)gba_crc8,*unstuff=(const alias_word*)gba_unstuff;
+
     const alias_word *src;
     if(restoring)src=__training_overlay_load+p;
     else if(p<coeff_words)src=coeff+p;
-    else if(p<coeff_words+crc_words)src=crc+p-coeff_words;
-    else src=unstuff+p-coeff_words-crc_words;
+    else src=&up_qam_fir[0][0]+p-coeff_words;
     for(;p<end;p++)__training_overlay_start[p]=*src++;
     tones_overlay_words=p;
     if(p==limit){
         if(restoring)tones_overlay_state=0;
         else{
             active_rrc=(const int16_t (*)[21])__training_overlay_start;
-            data_overlay_tables((const uint16_t*)(__training_overlay_start+coeff_words),
-                (const uint16_t*)(__training_overlay_start+coeff_words+crc_words));
+            up_qam_cache(__training_overlay_start+coeff_words);
             tones_overlay_state=3;
         }
     }
@@ -621,6 +618,11 @@ static int shaped_next(modem_tones_t *s)
     /* I*cos - Q*sin at the carrier. Reduce first to avoid overflow. */
     int32_t y=Q14(Q14(re)*sine256[(p+UINT32_C(0x40000000))>>24]
                  -Q14(im)*sine256[p>>24]);
+#ifdef GBA_NEGOTIATE
+    /* Separate higher-resolution virtual line. Speaker quantisation
+     * and monitor gain do not enter a data-mode receiver. */
+    if(s->stage==UP_B1||s->stage==UP_DATA)s->line_value=y>>1;
+#endif
     int out=Q14(y*(info?56:46));
     if(info&&(s->stage==INFO_A0||s->stage==INFO_A1))out+=Q14(28*wave(&s->phase2,STEP(1800)));
     return out;

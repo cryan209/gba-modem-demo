@@ -27,6 +27,6 @@ SECTIONS {
   __ewram_init_load = LOADADDR(.ewram_init);
   .ewram (NOLOAD) : { *(.ewram) } > EWRAM
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }
-  ASSERT(!DEFINED(tones_overlay_state) || (__training_overlay_end - __training_overlay_start) >= 4736, "data overlay exceeds trained receiver region")
+  ASSERT(!DEFINED(tones_overlay_state) || (__training_overlay_end - __training_overlay_start) >= 4588, "data overlay exceeds trained receiver region")
   ASSERT(__bss_end <= 0x03007000, "IWRAM leaves less than 4 KiB stack")
 }

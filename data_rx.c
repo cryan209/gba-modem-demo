@@ -46,7 +46,7 @@ static int slice(data_rx_t *r,int sample)
     return q&63;
 }
 /* Reflected HDLC CRC-16, one table access per octet. */
-const uint16_t gba_crc8[256] ROM_DATA __attribute__((aligned(4)))={
+static const uint16_t crc8[256] ROM_DATA={
     0x0000,0x1189,0x2312,0x329b,0x4624,0x57ad,0x6536,0x74bf,0x8c48,0x9dc1,0xaf5a,0xbed3,0xca6c,0xdbe5,0xe97e,0xf8f7,
     0x1081,0x0108,0x3393,0x221a,0x56a5,0x472c,0x75b7,0x643e,0x9cc9,0x8d40,0xbfdb,0xae52,0xdaed,0xcb64,0xf9ff,0xe876,
     0x2102,0x308b,0x0210,0x1399,0x6726,0x76af,0x4434,0x55bd,0xad4a,0xbcc3,0x8e58,0x9fd1,0xeb6e,0xfae7,0xc87c,0xd9f5,
@@ -64,28 +64,17 @@ const uint16_t gba_crc8[256] ROM_DATA __attribute__((aligned(4)))={
     0xe70e,0xf687,0xc41c,0xd595,0xa12a,0xb0a3,0x8238,0x93b1,0x6b46,0x7acf,0x4854,0x59dd,0x2d62,0x3ceb,0x0e70,0x1ff9,
     0xf78f,0xe606,0xd49d,0xc514,0xb1ab,0xa022,0x92b9,0x8330,0x7bc7,0x6a4e,0x58d5,0x495c,0x3de3,0x2c6a,0x1ef1,0x0f78,
 };
-#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
-static const uint16_t *active_crc8=gba_crc8;
-#else
-#define active_crc8 gba_crc8
-#endif
 static void octet(data_rx_t *r,unsigned b)
 {
-    unsigned c=r->crc;r->crc=(c>>8)^active_crc8[(c^b)&255];
+    unsigned c=r->crc;r->crc=(c>>8)^crc8[(c^b)&255];
     if(r->frame_bytes>=2){r->working_hash=(r->working_hash^r->tail0)*16777619u; r->recent=(r->recent<<8)|r->tail0;}
     r->tail0=r->tail1;r->tail1=b;r->frame_bytes++;
 }
 #include "hdlc_rx_tables.h"
-#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
-static const uint16_t (*active_unstuff)[128]=gba_unstuff;
-COLD void data_overlay_tables(const uint16_t *crc,const uint16_t *unstuff){active_crc8=crc;active_unstuff=(const uint16_t (*)[128])unstuff;}
-#else
-#define active_unstuff gba_unstuff
-#endif
 static void consume(data_rx_t *r,unsigned x,unsigned n)
 {
     if(!n||!r->sync)return;
-    unsigned q=active_unstuff[r->ones][(1u<<n)|(x&((1u<<n)-1))];
+    unsigned q=unstuff[r->ones][(1u<<n)|(x&((1u<<n)-1))];
     if(q&0x8000){r->failed=3;return;}
     r->ones=(q>>9)&7;r->stuffed+=(q>>12)&3;
     n=r->bit_count+((q>>6)&7);
