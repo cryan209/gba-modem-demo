@@ -13,7 +13,7 @@ enum demo_stage {
     TRN2D,MP,UP_CP,MPA,UP_CPA,UP_E,UP_B1,ED,B1D,DATA,CONNECTED,BIS_WAIT,BIS_MRE,BIS_GAP,BIS_ESR,BIS_MS_FSK,BIS_ACK_GAP,BIS_ACK_FSK,BIS_END,UP_DATA,CI,DONE,STAGES
 };
 typedef struct {
-    uint32_t pos, phase, phase2, am, bit_clock, bit, probe_phase[21], hop;
+    uint32_t pos, phase, phase2, am, bit_clock, bit, probe_count, hop;
     uint32_t pcm_phase, pcm_slot, scrambler, source_symbols, source_crc;
     uint32_t up_scrambler, symbol_phase, up_symbols, up_crc, flag_pos, dil_crc;
     unsigned stage, sign, dframe_pos, up_diff, msg_pos, symbol_index;

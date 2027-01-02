@@ -49,6 +49,31 @@ int main(void)
         assert(ulaw_linear[code]==((code&128)?magnitude:-magnitude));
     }
     puts("All 256 G.711 mu-law codewords: exact signed lookup values");
+    /* Original scalar oscillator arithmetic, independently covering
+     * both full L1/L2 intervals and many complete periods. */
+    const unsigned freq[21]={150,300,450,600,750,1050,1350,1500,1650,1950,2100,2250,2550,2700,2850,3000,3150,3300,3450,3600,3750};
+    const unsigned neg[21]={0,1,0,0,0,0,0,0,1,0,0,1,0,1,0,1,1,1,1,0,0};
+    for(unsigned mode=0;mode<2;mode++){
+        uint32_t ph[21],step[21];unsigned rate=mode?8000:8192;
+        for(unsigned k=0;k<21;k++){
+            ph[k]=neg[k]?0x80000000u:0;
+            step[k]=(uint32_t)(((uint64_t)freq[k]*4294967296ull+rate/2)/rate);
+        }
+        for(unsigned n=0;n<20000;n++){
+            int sum=0;for(unsigned k=0;k<21;k++)sum+=wave(&ph[k],step[k]);
+            assert(sum==(mode?(n?digital_probe_sum[n%160]:DIGITAL_PROBE_FIRST):analog_probe_sum[n&4095]));
+        }
+    }
+    puts("40000 scalar oscillator-bank samples exactly match both probe lookups");
+    for(unsigned phase=0;phase<64;phase++)for(unsigned g=0;g<3;g++)for(unsigned a=0;a<64;a++){
+        int32_t sum=0;
+        for(unsigned k=0;k<3;k++){
+            int v=(int[]){0,16383,-16383,0}[(a>>(2*k))&3];
+            sum+=v*rrc_cc[phase][g*3+k];
+        }
+        assert(info_fir[phase][g][a]==sum);
+    }
+    puts("12288 exact INFO ternary partial sums");
     modem_tones_t fast={0},slow={0};
     for(unsigned phase=0;phase<64;phase++){
         for(unsigned group=0;group<3;group++)for(unsigned pattern=0;pattern<128;pattern++){

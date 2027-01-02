@@ -1395,3 +1395,42 @@ overlapping, onset-aligned captured speaker sample values match the
 previous release; the capture start differs by five 32,768-Hz frames.
 There is no change to protocol, pulse shape or sample rate. All three
 audio paths, including CPU polling, meet their deadlines.
+
+## Exact control-channel and line-probe lookups (v0.26.2)
+
+INFO uses a real-valued nine-tap pulse shaper with amplitudes
++16383, -16383 and zero. Three groups of three symbols index exact
+partial sums, avoiding the complex FIR and history shift. The
+lookup occupies 48 KiB of cartridge ROM; symbol and carrier phases
+still advance at their original rates.
+
+The L1/L2 source combines 21 fixed-frequency probe oscillators. The
+exact Q14 sum repeats every 4,096 samples at 8,192 Hz. The digital
+8,000-Hz probe has a 160-sample period for the duration of its
+training window. Its table accounts for the original rounded DDS
+phase increments at exact sine-bin boundaries, and treats the first
+sample separately. These are mathematically generated oscillator
+sums, not recordings; gain, companding and sample clocks remain
+live. A single phase counter also replaces the 21 oscillator phase
+words, saving 80 bytes per transmitter.
+
+| Mean four-sample ARM block cycles | v0.26.1 | v0.26.2 |
+| --- | ---: | ---: |
+| INFO0d | 6,684.0 | 5,439.9 |
+| Analogue L2 | 5,619.5 | 4,227.7 |
+| Digital L2 | 6,020.4 | 4,508.9 |
+| Full-call average 16-sample batch CPU | 53.84% | 52.16% |
+| Worst batch cycles (32,768 available) | 30,892 | 30,720 |
+| Missed deadlines | 0 | 0 |
+
+The 12,288 INFO partial sums and 40,000 probe sum samples are checked
+against the previous scalar algorithms, including both full probe
+windows. All host/ARM audio sequence hashes remain `452c4ae7`.
+
+A larger exact two-tap QAM table (about 4.5 MiB of ROM) was also
+benchmarked. Even after moving the lookup loop into IWRAM, the
+upstream data-stage mean was about 7,137 cycles per block versus
+6,619 for the existing MAC implementation, because random cartridge
+reads are expensive. It was rejected, and arbitrary QAM keeps the
+faster general FIR. This is a measured hardware-model tradeoff,
+not a claim that every lookup is faster.

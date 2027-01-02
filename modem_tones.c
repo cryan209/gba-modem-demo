@@ -24,6 +24,8 @@ unsigned dil_selection=4;
 #endif
 #include "rrc_tables.h"
 #include "qpsk_fir.h"
+#include "probe_lut.h"
+#include "info_fir.h"
 #define STEP(hz) ((uint32_t)(hz) << 19) /* 2^32 / 8192 */
 #define HALF UINT32_C(0x80000000)
 #define PCM_COUNT(n) (((n)*RATE+7999)/8000)
@@ -77,15 +79,6 @@ static const uint8_t cm[] = {0xe0,0xc1,0x65,0x13,0x10,0x2a,0x27,0x0d};
 static const uint8_t jm[] = {0xe0,0xc1,0x65,0x10,0x10,0x2a,0x47,0x8d};
 static const uint16_t dial_low[] = {697,852,941,941};
 static const uint16_t dial_high[] = {1336,1477,1336,1336};
-/* V.34 probe line frequencies and initial phases, §10.1.2.
- * Same 21 sinusoidal components as make_v34_probe_signals.c. */
-static const uint16_t probe_freq[21] = {
-    150,300,450,600,750,1050,1350,1500,1650,1950,2100,
-    2250,2550,2700,2850,3000,3150,3300,3450,3600,3750
-};
-static const uint8_t probe_neg[21] = {
-    0,1,0,0,0,0,0,0,1,0,0,1,0,1,0,1,1,1,1,0,0
-};
 static int wave(uint32_t *phase, uint32_t step)
 {
     unsigned idx=*phase>>24;
@@ -139,8 +132,8 @@ void tones_enter(modem_tones_t *s,unsigned stage)
         s->phase2=MS(2700)*STEP(2100);
         s->am=MS(2700)*STEP(15);
     }
-    if(stage==L1||stage==PCM_L1)
-        for(unsigned i=0;i<21;i++)s->probe_phase[i]=probe_neg[i]?HALF:0;
+    if(stage==L1||stage==PCM_L1||
+       (stage==L2&&prev!=L1&&prev!=L2)||(stage==PCM_L2&&prev!=PCM_L1&&prev!=PCM_L2))s->probe_count=0;
     if(is_info(stage))s->up_diff=0;
     if(stage==TRN1D||stage==TRN2D||stage==B1D) {s->scrambler=0;s->sign=0;}
     if(stage==UP_TRN||stage==UP_CPT) {s->up_scrambler=0;s->up_diff=0;}
@@ -334,11 +327,10 @@ static uint8_t digital_code(modem_tones_t *s)
  * The later digital-stage codeword CRC deliberately starts at Sd. */
 static int pcm_probe(modem_tones_t *s)
 {
-    static const uint32_t step[21] = {80530637u,161061274u,241591910u,322122547u,402653184u,563714458u,724775731u,805306368u,885837005u,1046898278u,1127428915u,1207959552u,1369020826u,1449551462u,1530082099u,1610612736u,1691143373u,1771674010u,1852204646u,1932735283u,2013265920u};
     if(s->pcm_phase>=RATE){
         s->pcm_phase-=RATE;
-        int sum=0;
-        for(unsigned i=0;i<21;i++)sum+=wave(&s->probe_phase[i],step[i]);
+        int sum=s->probe_count?digital_probe_sum[s->probe_count==160?0:s->probe_count]:DIGITAL_PROBE_FIRST;
+        if(++s->probe_count>160)s->probe_count=1;
         int linear=Q14(sum*(s->stage==PCM_L1?768:384));
         unsigned a=(unsigned)(linear<0?-linear:linear)+132;
         if(a>32635)a=32635;
@@ -489,12 +481,17 @@ __attribute__((noinline)) static void qpsk_restore(modem_tones_t *s)
 }
 static int shaped_next(modem_tones_t *s)
 {
-    unsigned info=is_info(s->stage),n=info?9:21;
+    unsigned info=is_info(s->stage),n=21;
     if(s->symbol_phase>=RATE) {
         s->symbol_phase-=RATE;
         int16_t re,im;
         if(info)info_symbol(s,&re,&im);else upstream_symbol(s,&re,&im);
-        unsigned qpsk=!info&&(re==11585||re==-11585)&&(im==11585||im==-11585);
+        if(info){
+            /* INFO is real-valued ±16383, with zeros after its frame.
+             * The history resets on each new control-channel stage. */
+            s->qpsk_i=(s->qpsk_i<<2)|(re>0?1:re<0?2:0);
+        }else{
+        unsigned qpsk=(re==11585||re==-11585)&&(im==11585||im==-11585);
         if(s->qpsk_run!=21||!qpsk){
             if(s->qpsk_run==21)qpsk_restore(s);
         /* Shift newest-first packed complex samples in groups of four.
@@ -519,12 +516,17 @@ static int shaped_next(modem_tones_t *s)
             s->qpsk_q=(s->qpsk_q<<1)|(im>0);
             if(s->qpsk_run<21)s->qpsk_run++;
         }else s->qpsk_run=0;
+        }
         s->symbol_index++;
     }
     unsigned phase=s->symbol_phase>>7;
-    const int16_t *coeff=info?rrc_cc[phase]:rrc_primary[phase];
+    const int16_t *coeff=rrc_primary[phase];
     int32_t re=0,im=0;
-    if(!info&&s->qpsk_run==21){
+    if(info){
+        const int32_t (*f)[64]=info_fir[phase];
+        uint32_t a=s->qpsk_i;
+        re=f[0][a&63]+f[1][(a>>6)&63]+f[2][(a>>12)&63];
+    }else if(s->qpsk_run==21){
         const int32_t (*f)[128]=qpsk_fir[phase];
         re=qpsk_sum(f,s->qpsk_i);im=qpsk_sum(f,s->qpsk_q);
     }else{
@@ -532,7 +534,7 @@ static int shaped_next(modem_tones_t *s)
     /* Post-index both input streams and unroll three taps;
      * put the coefficient in Rs for ARM7 early multiplier termination. */
     const int16_t *iq=&s->hist.iq[0][0];
-    unsigned groups=info?3:7;
+    unsigned groups=7;
     int k,x;
     __asm__ volatile(
         "1:\n"
@@ -641,8 +643,7 @@ int8_t tones_render(modem_tones_t *s)
         else v=Q14(65*wave(&s->phase,STEP(1200)));
         break;
     case L1: case L2: {
-        int sum=0;
-        for(unsigned i=0;i<21;i++) sum+=wave(&s->probe_phase[i],STEP(probe_freq[i]));
+        int sum=analog_probe_sum[s->probe_count++&4095];
         /* L1 is 6 dB above L2; preserve the phase across the transition. */
         v=Q14(sum*(s->stage==L1?8:4));
         break;
