@@ -222,6 +222,8 @@ int main(int argc,char **argv) {
     printf("ARM ED %u/%u B1 %u/%u data mask %x fail %u symbols %u bits %u frames %u bytes %u bad %u hash %08x stuffed %u bit hash %08x\n",
         read32(core,88),read32(core,89),read32(core,92),read32(core,93),read32(core,90),read32(core,91),read32(core,94),read32(core,95),read32(core,96),read32(core,97),read32(core,98),read32(core,99),read32(core,100),read32(core,101));
     oracle_ok &= expected==0x452c4ae7u && read32(core,88)==24&&!read32(core,89)&&read32(core,90)==3&&!read32(core,91)&&read32(core,92)==2016&&!read32(core,93)&&read32(core,94)==DATA_SAMPLES&&read32(core,95)==DATA_PAYLOAD_BITS&&read32(core,96)==DATA_PAYLOAD_FRAMES&&read32(core,97)==DATA_PAYLOAD_BYTES&&!read32(core,98)&&read32(core,99)==DATA_PAYLOAD_HASH&&read32(core,100)==DATA_PAYLOAD_STUFFED&&read32(core,101)==host.data.bit_hash;
+    printf("ARM upstream CP mask %x fail %u headers %08x %08x %08x\n",read32(core,115),read32(core,116),read32(core,117),read32(core,118),read32(core,119));
+    oracle_ok &= read32(core,115)==7&&!read32(core,116)&&read32(core,117)==0x1fff0010&&read32(core,118)==0x1fff005a&&read32(core,119)==0x1fff805a;
     printf("ARM Ja %u CRC-valid repeats, fail %u, descriptor pair hash %08x\n",read32(core,102),read32(core,103),read32(core,104));
     oracle_ok &= read32(core,102)==3&&!read32(core,103)&&read32(core,104)==0x52c3be50u && core->busRead16(core,0x05000000+2*151)==(6|(31<<5)|(22<<10));
     printf("Receiver-driven V.8 result %u, origin %u answer %u, phase 2 starts %u\n",
@@ -467,6 +469,24 @@ int main(int argc,char **argv) {
         }
         int good=read32(core,103)&&read32(core,50)==3&&read32(core,102)==0&&read32(core,47)==3&&read32(core,3)==DONE&&read32(core,4)==0;
         printf("ARM Ja muted: Sd/DIL blocked %s\n",good?"PASS":"FAIL");ok &= good;
+    }
+    for(unsigned k=0;k<3;k++){
+        const call_event_t *e=&host.caller.e[19+k];
+        core->reset(core);core->setKeys(core,0);
+        unsigned target=e->start+4;
+        for(unsigned i=0;i<1800&&read32(core,1)+200<target;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+        }
+        for(unsigned i=0;i<1000000&&read32(core,1)<target;i++)core->step(core);
+        core->setKeys(core,0x200);
+        for(unsigned i=0;i<250;i++){
+            core->runFrame(core);short l[4096],r[4096];
+            blip_read_samples(left,l,4096,0);blip_read_samples(right,r,4096,0);
+            if(read32(core,116))break;
+        }
+        int good=read32(core,116)==k+1&&read32(core,115)==(1u<<k)-1&&read32(core,90)==0&&read32(core,3)==DONE&&read32(core,4)==0;
+        printf("ARM upstream CP %u muted: progression blocked %s\n",k,good?"PASS":"FAIL");ok &= good;
     }
     core->setKeys(core,0);
 #endif

@@ -115,6 +115,7 @@ typedef struct {
     uint32_t ja_frames,ja_bad,ja_hash;
 #ifdef GBA_NEGOTIATE
     uint32_t ui_page,selected_profile,menu_profile,menu_signal,menu_item,lab_signal,lab_loops,logged_frames,log_events,logged_tx_frames;
+    uint32_t cp_mask,cp_failed,cp_body[3],cp_logged;
 #endif
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
@@ -280,7 +281,7 @@ static void data_panel(void)
  * blocks. This preserves the 32 Hz refresh without stacking their
  * worst-case costs in the same 8192-cycle deadline. */
 __attribute__((noinline))
-static void receiver_panel_update(void)
+__attribute__((section(".romtext"),noinline)) static void receiver_panel_update(void)
 {
     /* These indicators are driven solely by received FSK payload, not the script. */
     PAL[120]=tones.rx_low.ci?LIT_L:DIM; PAL[121]=tones.rx_low.cm?LIT_L:DIM;
@@ -299,6 +300,8 @@ static void receiver_panel_update(void)
     DEBUG.primary_mask=tones.primary_mask; DEBUG.primary_failed=tones.primary_failed;
     DEBUG.pp_good=tones.pp_good; DEBUG.pp_bad=tones.pp_bad; DEBUG.trn_good=tones.trn_good; DEBUG.trn_bad=tones.trn_bad;
     DEBUG.pp_crc=tones.pp_crc;DEBUG.trn_crc=tones.trn_crc;
+    DEBUG.cp_mask=tones.cp_mask;DEBUG.cp_failed=tones.cp_failed;
+    for(unsigned k=0;k<3;k++)DEBUG.cp_body[k]=tones.cp_body[k];
     DEBUG.ja_frames=tones.ja_frames;DEBUG.ja_bad=tones.ja_bad;DEBUG.ja_hash=tones.ja_hash;PAL[151]=tones.ja_frames?LIT_L:DIM;
     PAL[137]=(tones.primary_mask&1)?LIT_L:DIM;PAL[138]=(tones.primary_mask&2)?LIT_L:DIM;
     DEBUG.down_mask=tones.down_mask;DEBUG.down_failed=tones.down_failed;
@@ -327,8 +330,8 @@ static void receiver_panel_update(void)
         PAL[129+n]=(tones.probe_mask&(1u<<n))?(n<2?LIT_L:LIT_R):DIM;
     }
     for(unsigned n=0;n<4;n++)PAL[125+n]=(tones.info_mask&(1u<<n))?(n&1?LIT_R:LIT_L):DIM;
-    PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||DEBUG.p4_failed||DEBUG.data_failed)?RGB(31,3,3):RGB(31,23,8);
-    PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||DEBUG.p4_failed||DEBUG.data_failed)?RGB(31,3,3):PAL[0];
+    PAL[3]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||tones.cp_failed||DEBUG.p4_failed||DEBUG.data_failed)?RGB(31,3,3):RGB(31,23,8);
+    PAL[124]=(tones.v8_result==2||tones.info_failed||tones.probe_failed||tones.sync_failed||tones.primary_failed||tones.down_failed||tones.cp_failed||DEBUG.p4_failed||DEBUG.data_failed)?RGB(31,3,3):PAL[0];
 #endif
 }
 static void panel_levels(void)
@@ -555,7 +558,7 @@ typedef struct {
     struct {unsigned kind,code,value;} log[256];
     ui_line rows[20];
     unsigned page,head,count,scroll,selected,profile,signal,lab,lab_pos,lab_len;
-    unsigned cursor,lane[2],rx[12],pending,row_ready,render_row,render_part;
+    unsigned cursor,lane[2],rx[13],pending,row_ready,render_row,render_part;
 } ui_t;
 static ui_t ui __attribute__((section(".ewram")));
 static const char hexes[] __attribute__((section(".romsymbols")))="0123456789ABCDEF";
@@ -579,7 +582,8 @@ static UI_COLD void append_tx(unsigned lane,unsigned stage){event(lane,stage,0);
 static UI_COLD void ui_reset(void)
 {
     ui.head=ui.count=ui.scroll=0;DEBUG.log_events=DEBUG.logged_frames=DEBUG.logged_tx_frames=0;ui.lab=ui.lab_pos=0;ui.lane[0]=ui.lane[1]=STAGES;
-    for(unsigned i=0;i<12;i++)ui.rx[i]=0;
+    for(unsigned i=0;i<13;i++)ui.rx[i]=0;
+    DEBUG.cp_mask=DEBUG.cp_failed=DEBUG.cp_logged=0;for(unsigned i=0;i<3;i++)DEBUG.cp_body[i]=0;
     event(3,0,0);
 }
 static UI_COLD unsigned log_scan(void)
@@ -596,15 +600,16 @@ static UI_COLD unsigned log_scan(void)
         if(tones.answer.m.stage==DATA&&tones.answer.m.dframe_pos<6&&pos>=42)pos-=42;
         if(pos>=tx_frame_end[tx]){event(4,tx,tx_frame_tail[tx]);DEBUG.logged_tx_frames=tx+1;return 1;}
     }
-    unsigned f[12]={tones.rx_low.ci,tones.rx_low.cm,tones.rx_high.jm,tones.rx_low.cj,
+    unsigned f[13]={tones.rx_low.ci,tones.rx_low.cm,tones.rx_high.jm,tones.rx_low.cj,
         tones.info_mask,tones.primary_mask,tones.ja_frames,tones.down_mask,
         tones.p4_active?tones.p4.mask:0,tones.data_active?tones.data.frames:0,
-        tones.probe_mask,tones.sync_mask};
-    for(unsigned n=0;n<12;n++)if(f[n]!=ui.rx[n]){
+        tones.probe_mask,tones.sync_mask,tones.cp_mask};
+    for(unsigned n=0;n<13;n++)if(f[n]!=ui.rx[n]){
         uint32_t v=f[n];
         if(n==4){
             for(unsigned k=0;k<4;k++)if((f[n]&~ui.rx[n])&(1u<<k)){event(2,12+k,tones.info_prefix[k]);ui.rx[n]|=1u<<k;return 1;}
         }
+        if(n==12){for(unsigned k=0;k<3;k++)if((f[n]&~ui.rx[n])&(1u<<k)){event(2,16+k,tones.cp_body[k]);ui.rx[n]|=1u<<k;DEBUG.cp_logged=ui.rx[n];return 1;}}
         if(n==0)v=tones.rx_low.last_ci;
         if(n==1||n==2){const uint8_t *a=n==1?tones.rx_low.last_menu:tones.rx_high.last_menu;v=(a[4]<<24)|(a[5]<<16)|(a[6]<<8)|a[7];}
         if(n==9){v=gba_payload_log[ui.rx[n]&63];f[n]=ui.rx[n]+1;}
@@ -651,7 +656,8 @@ static UI_COLD void row_build(unsigned n)
         "RX CI BYTE","RX CM LAST 4 BYTES","RX JM LAST 4 BYTES","RX CJ COUNT",
         "RX INFO CRC-VALID MASK","RX PP/TRN MASK","RX JA REPEATS","RX DOWN TRAIN/DIL MASK",
         "RX PHASE 4 MASK","RX HDLC LAST PAYLOAD BYTES","DET PROBE MASK","DET SYNC MASK",
-        "RX INFO0A FIRST 4 BYTES","RX INFO0D FIRST 4 BYTES","RX INFO1A FIRST 4 BYTES","RX INFO1D FIRST 4 BYTES"};
+        "RX INFO0A FIRST 4 BYTES","RX INFO0D FIRST 4 BYTES","RX INFO1A FIRST 4 BYTES","RX INFO1D FIRST 4 BYTES",
+        "RX CPT MASK/HEADER","RX CP MASK/HEADER","RX CP PRIME MASK/HEADER"};
                     line(l,names[code],code==10||code==11?2:5);
                     addhex(l,30,ui.log[at].value,code==1||code==2||code==9||code>=12?8:4);
                 }else if(kind==4){line(l,"TX HDLC LAST PAYLOAD BYTES",1);addhex(l,30,ui.log[at].value,8);}
@@ -894,12 +900,16 @@ void gba_main(void)
         #ifdef GBA_NEGOTIATE
         /* The brief Sd/Sd-bar overlap shares the primary TX and sync RX
          * budget. Leave the panel/log pending until that boundary passes. */
-        if(tones.stage==SD||tones.stage==SD_BAR){}
+        if(tones.stage==SD||tones.stage==SD_BAR
+#ifndef GBA_AUDIO_DMA
+            ||tones.stage==UP_CPT||tones.stage==UP_CP||tones.stage==UP_CPA
+#endif
+            ){}
         else if(panel_pending&&(uint16_t)(TM2D-began)<6100){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
 #else
         if(panel_pending&&(uint16_t)(TM2D-began)<6144){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
 #endif
-        else if(receiver_pending&&(uint16_t)(TM2D-began)<5200){
+        else if(receiver_pending&&(uint16_t)(TM2D-began)<3000){
             receiver_panel_update();receiver_pending=0;
 #ifdef GBA_NEGOTIATE
             ui.pending=1;

@@ -11,6 +11,7 @@
 #include "dil_rx.h"
 #include "phase4_rx.h"
 #include "data_rx.h"
+#include "cp_rx.h"
 #endif
 typedef struct {
     uint32_t start,end;
@@ -44,7 +45,9 @@ typedef struct {
     unsigned down_index,down_mask,down_failed;
     dil_rx_t dil;
     unsigned p4_index,p4_active;
-    data_rx_t data;
+    union {data_rx_t data;cp_rx_t cp;}; /* CP ends before B1/data */
+    unsigned cp_mask,cp_failed;
+    uint32_t cp_body[3];
     unsigned data_active,data_mask,data_failed;
 #endif
 } duplex_call_t;

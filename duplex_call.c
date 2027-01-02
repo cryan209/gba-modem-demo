@@ -108,7 +108,8 @@ void duplex_reset(duplex_call_t *s)
     s->down_index=s->down_mask=s->down_failed=0;
     dil_rx_init(&s->dil);
     s->p4_index=s->p4_active=0;
-    s->data_active=s->data_mask=s->data_failed=0;
+    s->data_active=s->data_mask=s->data_failed=s->cp_mask=s->cp_failed=0;
+    for(unsigned i=0;i<3;i++)s->cp_body[i]=0;
     s->v8_end=UINT32_MAX;
     s->end=t+MS(12000);
 #else
@@ -347,6 +348,31 @@ static void receive_p4(duplex_call_t *s,int8_t right)
     if(s->p4.failed){s->end=s->t;s->stage=DONE;}
 }
 
+/* Start each local receive window at CPt/CP/CP'. The repeated frame
+ * sync recovers after the FIR delay and GPa self-synchronization.
+ * Two independently CRC-valid, matching frames qualify this profile. */
+__attribute__((noinline))
+static void receive_cp(duplex_call_t *s,int8_t left)
+{
+    unsigned n=(s->cp_mask&1)?((s->cp_mask&2)?2:1):0;
+    const call_event_t *e=&s->caller.e[19+n];
+    unsigned t=s->t-1;
+    if(t<e->start)return;
+    if(t==e->start)cp_rx_init(&s->cp);
+    cp_rx_push(&s->cp,(s->mute&1)?0:left);
+    if(s->cp.frames>=2){
+        unsigned h=s->cp.first_header,mask=s->cp.first_rate_mask;
+        unsigned drn=(h>>2)&31,ack=h>>15,compat=(h>>1)&1;
+        /* The data mapper still supports only the shipped fixed profile.
+         * Reject other CRC-valid descriptors rather than claim to apply them. */
+        const uint32_t supported[3]={0x1e10ff17u,0xd047345du,0x88254bb9u};
+        if(s->cp.rejected||s->cp.first_hash!=supported[n]||!mask||compat!=(n!=0)||ack!=(n==2)||
+           drn!=(n?22:4)||(n==2&&(h!=((s->cp_body[1]&65535u)^0x8000u)||mask!=(s->cp_body[1]>>16))))s->cp_failed=n+1;
+        else{s->cp_body[n]=h|(mask<<16);s->cp_mask|=1u<<n;}
+    }else if(t+1==e->end)s->cp_failed=n+1;
+    if(s->cp_failed){s->end=s->t;s->stage=DONE;}
+}
+
 /* Actual signed line PCM feeds a separate decoder, not TX bit state.
  * Start B1 at its own clock; continue GPC/sign and echo state into DATA. */
 #if defined(__clang__) && defined(__arm__) && !defined(__APPLE__)
@@ -426,9 +452,11 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
                 data_rx_push(&s->data,(s->mute&2)?0:s->answer.m.line_value);
                 if(s->data.failed){s->data_failed=s->data.failed;s->end=s->t;s->stage=DONE;}
             }else if(s->down_mask==15){
+                if(s->cp_mask!=7&&s->t>s->caller.e[19].start)receive_cp(s,*left);
+                if(s->cp_failed)return;
                 if((!s->p4_active||s->p4.mask!=63)&&s->p4_index<7&&s->t>s->answer.e[13].start)
                     receive_p4(s,*right);
-                if(!s->p4.failed&&s->p4_active&&(s->p4.mask&31)==31&&s->data_mask!=3&&s->t>s->answer.e[19].start)receive_data(s);
+                if(s->cp_mask==7&&!s->p4.failed&&s->p4_active&&(s->p4.mask&31)==31&&s->data_mask!=3&&s->t>s->answer.e[19].start)receive_data(s);
             }else if(s->sync_index==2&&s->primary_mask==3){
                 if(s->down_index<4&&s->t>s->answer.e[9].start)receive_down(s,*right);
                 if(s->down_mask==7&&s->down_index==4){

@@ -10,12 +10,12 @@ extern const int16_t sine256[256];
 #include "primary_rx_tables.h"
 /* V.34 PP 48-symbol sequence (equation 10-1), unit circle angles
  * represented in 30 degree steps. Independent known training word. */
-static const uint8_t pp[48]={
+static const uint8_t pp[48] PRIMARY_ROM={
     0,0,0,0,4,5,6,7,0,2,4,6,0,3,6,9,
     4,8,0,4,0,5,10,3,0,6,0,6,4,11,6,1,
     0,8,4,0,0,9,6,3,4,2,0,10,0,11,10,9
 };
-static const int8_t point[12][2]={
+static const int8_t point[12][2] PRIMARY_ROM={
     {64,0},{55,32},{32,55},{0,64},{-32,55},{-55,32},
     {-64,0},{-55,-32},{-32,-55},{0,-64},{32,-55},{55,-32}
 };
@@ -195,3 +195,106 @@ void primary_rx_push(primary_rx_t *r,int sample)
     int c=sine256[(p+64)&255]>>8,s=sine256[p]>>8;
     symbol(r,(i*c+q*s)>>8,(q*c-i*s)>>8);
 }
+
+#ifdef GBA_NEGOTIATE
+#include "cp_rx.h"
+COLD void cp_rx_init(cp_rx_t *r)
+{
+    r->phase=r->t=r->scrambler=r->pos=r->ones=r->bit_pos=0;
+    r->last_i=r->last_q=0;r->next_q=1040;
+    r->bad=r->frames=r->rejected=r->first_hash=r->first_header=r->first_rate_mask=0;
+    for(unsigned i=0;i<66;i++)r->pcm[i]=0;
+}
+/* Seek 17 mark bits followed by start zero; after acquisition, apply
+ * the Table 14 fixed framing/CRC rules independently of fixture bits. */
+static __attribute__((noinline)) void cp_bit(cp_rx_t *r,unsigned b)
+{
+    unsigned p=r->bit_pos;
+    if(!p){
+        if(b){if(r->ones<17)r->ones++;return;}
+        if(r->ones==17){
+            r->bit_pos=18;r->start_bit=34;r->crc=65535;
+            r->hash=2166136261u;r->header=r->rate_mask=r->bad=0;
+        }
+        r->ones=0;return;
+    }
+    r->hash=(r->hash^b)*16777619u;
+    if(p==r->start_bit&&p<=272){
+        if(b)r->bad=1;
+        r->start_bit+=17;
+    }else if(p<289)r->crc=(r->crc>>1)^(((r->crc^b)&1)?0x8408:0);
+    else if(b)r->bad=1;
+    /* Fixed length supports one shared constellation only. */
+    if(b&&((p>=25&&p<=29)||(p>=103&&p<=118)||(p>=120&&p<=135)))r->bad=1;
+    if(p<34)r->header|=b<<(p-18);
+    if(p>=36&&p<=48)r->rate_mask|=b<<(p-36);
+    if(++r->bit_pos==292){
+        if(r->crc||r->bad||((r->header>>2)&31)>28)r->rejected++;
+        else{
+            if(!r->frames){
+                r->first_hash=r->hash;r->first_header=r->header;
+                r->first_rate_mask=r->rate_mask;
+            }
+            if(r->first_hash==r->hash)r->frames++;
+            else r->rejected++;
+        }
+        r->bit_pos=r->ones=0;
+    }
+}
+/* CP uses a shortened, centred 25-tap version of the same matched
+ * filter. It retains the 33-tap symbol timing and differential decisions. */
+static __attribute__((noinline)) uint32_t cp_filter(const int8_t *x,const uint32_t *f){
+    uint32_t a=0;
+#if defined(__arm__) && !defined(__APPLE__)
+    unsigned groups=8,tmp;
+    __asm__ volatile(
+        "1: ldmia %[f]!, {r4-r6}\n"
+        "ldrsb %[tmp], [%[x]], #1\n"
+        "mla %[a], r4, %[tmp], %[a]\n"
+        "ldrsb %[tmp], [%[x]], #1\n"
+        "mla %[a], r5, %[tmp], %[a]\n"
+        "ldrsb %[tmp], [%[x]], #1\n"
+        "mla %[a], r6, %[tmp], %[a]\n"
+        "subs %[groups], %[groups], #1\n"
+        "bne 1b\n"
+        "ldr r4, [%[f]]\n"
+        "ldrsb %[tmp], [%[x]]\n"
+        "mla %[a], r4, %[tmp], %[a]"
+        : [f] "+&r"(f),[x] "+&r"(x),[a] "+&r"(a),[groups] "+&r"(groups),[tmp] "=&r"(tmp)
+        : : "r4","r5","r6","cc","memory");
+#else
+    for(unsigned k=0;k<25;k++)a+=(uint32_t)(int32_t)x[k]*f[k];
+#endif
+    return a;
+}
+void cp_rx_push(cp_rx_t *r,int sample)
+{
+    uint32_t phase=r->phase;r->phase+=958698057u;
+    if(!r->pos)r->pos=33;
+    --r->pos;r->pcm[r->pos]=r->pcm[r->pos+33]=(int8_t)sample;
+    unsigned n=r->t++*25;
+    if(n<r->next_q)return;
+    unsigned frac=n-r->next_q;r->next_q+=64;
+    uint32_t a=cp_filter(r->pcm+r->pos+4,primary_fir[frac]+4);
+    int q=(int16_t)a,i=(int32_t)(a-(uint32_t)q)>>16;
+    unsigned p=(phase-primary_center[frac])>>24;
+    int c=sine256[(p+64)&255]>>8,s=sine256[p]>>8;
+    int ri=(i*c+q*s)>>8,rq=(q*c-i*s)>>8;
+    int dot=ri*r->last_i+rq*r->last_q,cross=rq*r->last_i-ri*r->last_q;
+    r->last_i=ri;r->last_q=rq;
+    /* Clockwise Gray-ordered constellation; differential dot/cross
+     * chooses the nearer of four rotations, independent of absolute phase. */
+    unsigned k;
+    if(dot>=cross&&dot>=-cross)k=0;
+    else if(-dot>=cross&&-dot>=-cross)k=2;
+    else k=cross<0?1:3;
+    uint32_t reg=r->scrambler;
+    unsigned bits=k^(((reg>>22)^(reg>>4))&1)^((((reg>>21)^(reg>>3))&1)<<1);
+    r->scrambler=((reg<<2)|((k&1)<<1)|(k>>1))&0x7fffff;
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#endif
+    for(unsigned j=0;j<2;j++)cp_bit(r,(bits>>j)&1);
+
+}
+#endif

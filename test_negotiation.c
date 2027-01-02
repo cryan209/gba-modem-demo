@@ -50,6 +50,10 @@ static void run(demo_t *s,unsigned fault)
         if(fault==33&&s->v8_result==1){
             const call_event_t *e=&s->caller.e[14];s->mute=(s->t>=e->start+4&&s->t<e->end)?1:0;
         }
+        if(fault>=34&&fault<=36&&s->v8_result==1){
+            const call_event_t *e=&s->caller.e[19+fault-34];
+            s->mute=(s->t>=e->start+4&&s->t<e->end)?1:0;
+        }
         int8_t x,y;demo_next(s,&x,&y);
     }
 }
@@ -59,6 +63,8 @@ int main(void)
     printf("Ja frames %u fail %u hash %08x primary fail %u\n",normal.ja_frames,normal.ja_bad,normal.ja_hash,normal.primary_failed);
     printf("P4 %x fail %u ri %u bar %u trn %u/%u MP %u/%u drn %u mask %x\n",normal.p4.mask,normal.p4.failed,normal.p4.ri_good,normal.p4.bar_good,normal.p4.trn_good,normal.p4.trn_bad,normal.p4.mp_frames,normal.p4.mpa_frames,normal.p4.drn,normal.p4.rate_mask);
     printf("ED %u/%u, data mask %x failed %u B1 %u/%u symbols %u, data %u bits %u frames %u bytes %u bad %u hash %08x\n",normal.p4.ed_good,normal.p4.ed_bad,normal.data_mask,normal.data_failed,normal.data.b1_good,normal.data.b1_bad,normal.data.symbols,normal.data.data_symbols,normal.data.decoded_bits,normal.data.frames,normal.data.bytes,normal.data.bad_frames,normal.data.byte_hash);
+    assert(normal.cp_mask==7&&!normal.cp_failed&&normal.cp_body[0]==0x1fff0010&&normal.cp_body[1]==0x1fff005a&&normal.cp_body[2]==0x1fff805a);
+    for(unsigned k=0;k<3;k++){run(&s,34+k);assert(s.cp_failed==k+1&&s.cp_mask==(1u<<k)-1&&!s.data_active);printf("Missing upstream CP %u blocks progression PASS\n",k);}
     if(normal.data_mask!=3||normal.ja_frames!=3||normal.ja_bad||normal.ja_hash!=0x52c3be50u)return 10;
     if(normal.p4.mask!=63||normal.p4.failed||normal.p4.ri_good!=3304||normal.p4.bar_good!=24||normal.p4.trn_good!=8004||normal.p4.trn_bad||normal.p4.mp_frames!=64||normal.p4.mpa_frames!=64||normal.p4.drn!=14||normal.p4.rate_mask!=0x1fff)return 9;
     if(normal.v8_result!=1 || normal.rx_low.ci!=4 || normal.rx_low.cm<2 ||

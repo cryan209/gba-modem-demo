@@ -1313,3 +1313,45 @@ Same default negotiated call, same mGBA build and DMA/Halt configuration:
 All 1,156,676 aligned stereo capture sample values match v0.25.1,
 with no frame offset. This is a modest real workload improvement,
 not a change in protocol, acoustic fidelity or measured battery life.
+
+## Receive upstream CPt, CP and CP' (v0.26.0)
+
+The full-call cartridge now genuinely demodulates all three upstream
+Phase 4 parameter exchanges. A centred 25-tap subset of the existing
+primary-channel matched filter recovers complex symbols from the
+caller's signed speaker PCM. Consecutive dot/cross products recover
+the differential 4-PSK rotation without a known absolute carrier
+phase; a self-synchronizing GPa descrambler and 17-mark sync acquire
+the repeated 292-bit, single-constellation Table 14 frame. Frame start,
+reserved/fill bits and the received CRC are checked independently.
+No transmitter phase, symbols or bitstream enter that receiver.
+
+The controller requires two matching CRC-valid repeats for each
+message, and checks that their decoded contents match the supported
+fixed profile before allowing B1/data. CP and CP' must agree apart
+from acknowledgment; the actual received header and upstream rate
+mask appear in the Select log. Nominal stage windows remain timed,
+and arbitrary constellation selection and upstream data reception
+are not implemented.
+
+* Native generated waveform: six complete exact CRC-valid repeats
+  of each of CPt, CP and CP' (the start/end are lost to acquisition
+  and filter delay).
+* Independent floating-point transmitter: 16 different carrier
+  phases/gains, changed valid CP bodies/CRC, 96 exact frames;
+  80 CRC, framing, unsupported constellation, inconsistent repeat
+  and silence controls.
+* Actual GBA ARM execution: all three messages qualify, and muting
+  any one individually blocks access to data mode. All five DIL
+  profiles still recover 12,800 downstream bytes with no overruns.
+* To fit the receiver, its state overlays the not-yet-used data
+  receiver. The panel's infrequent receive-stat refresh runs from ROM
+  and is deferred until sufficient CPU headroom is available.
+
+The full default call remains 144,544 live stereo samples. In mGBA,
+the DMA/Halt build averages 55.80% of its 16-sample budget and peaks
+at 31,191 of 32,768 cycles (95.19%), with zero missed deadlines. All
+1,156,676 aligned stereo sample values are unchanged from v0.25.2.
+The polling and both DMA variants also produce identical audio once
+aligned, with zero misses. Physical GBA execution and live telephone
+line interoperability are still unqualified.
