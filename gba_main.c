@@ -126,6 +126,13 @@ typedef struct {
 #define DEBUG (*(volatile debug_t *)0x02000000)
 static demo_t tones;
 #ifdef GBA_DUPLEX
+#define TX_SOURCE tones.answer.m
+#define TX_UP tones.caller.m
+#else
+#define TX_SOURCE tones
+#define TX_UP tones
+#endif
+#ifdef GBA_DUPLEX
 static unsigned meter_left,meter_right,meter_blocks,meter_cycles;
 static unsigned shown_left,shown_right,shown_cpu,shown_pct;
 static unsigned panel_pending,receiver_pending;
@@ -568,8 +575,8 @@ static void reset(void)
     name_stage[0]=name_stage[1]=STAGES+1;name_pos[0]=name_pos[1]=name_row[0]=name_row[1]=0;
 
 #endif
-    DEBUG.source_symbols=0; DEBUG.source_crc=tones.source_crc;
-    DEBUG.up_symbols=0;DEBUG.up_crc=tones.up_crc;DEBUG.dil_crc=tones.dil_crc;DEBUG.overlap=0;
+    DEBUG.source_symbols=0; DEBUG.source_crc=TX_SOURCE.source_crc;
+    DEBUG.up_symbols=0;DEBUG.up_crc=TX_UP.up_crc;DEBUG.dil_crc=TX_SOURCE.dil_crc;DEBUG.overlap=0;
     status(tones.stage);
 }
 #ifdef GBA_NEGOTIATE
@@ -892,8 +899,8 @@ void gba_main(void)
 #ifdef GBA_DUPLEX
         DEBUG.overlap=tones.overlap_samples;
 #endif
-        DEBUG.source_symbols=tones.source_symbols; DEBUG.source_crc=tones.source_crc;
-        DEBUG.up_symbols=tones.up_symbols;DEBUG.up_crc=tones.up_crc;DEBUG.dil_crc=tones.dil_crc;
+        DEBUG.source_symbols=TX_SOURCE.source_symbols; DEBUG.source_crc=TX_SOURCE.source_crc;
+        DEBUG.up_symbols=TX_UP.up_symbols;DEBUG.up_crc=TX_UP.up_crc;DEBUG.dil_crc=TX_SOURCE.dil_crc;
         if(tones.stage!=DEBUG.stage) status(tones.stage);
         #ifdef GBA_NEGOTIATE
         unsigned keys=(~KEYINPUT)&255;
@@ -961,10 +968,14 @@ void gba_main(void)
 #endif
             )signal_update();
 #endif
+#ifdef GBA_NEGOTIATE
+        unsigned lag=up_queue.write-up_queue.read;
+        if(lag>up_queue.peak)up_queue.peak=lag;
+#endif
 #if defined(GBA_NEGOTIATE) && !defined(GBA_AUDIO_DMA)
         if(tones.stage!=DONE)
             while((uint16_t)(TM2D-began)<4700&&tones_prep_up(&tones.caller.m)){}
-        while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-began)<6000&&tones.stage!=DONE)
+        while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-began)<(tones.up_qam.symbol>=128&&tones.up_qam.bits.work<5?6450:6000)&&tones.stage!=DONE)
             if(!duplex_drain_up(&tones))break;
 #endif
         uint32_t elapsed=(uint16_t)(TM2D-began);
@@ -982,8 +993,8 @@ void gba_main(void)
             unsigned drain_start=TM2D;
             if(tones.caller.m.stage<=CJ||tones.caller.m.stage==CI||tones.caller.m.stage==UP_B1||tones.caller.m.stage==UP_DATA)
                 while((uint16_t)(TM2D-batch_began)<(tones.caller.m.stage==UP_B1||tones.caller.m.stage==UP_DATA?29900:28000)&&tones_prep_up(&tones.caller.m)){}
-            if((uint16_t)(TM2D-batch_began)<28600)signal_update();
-            while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-batch_began)<29900&&tones.stage!=DONE)
+            if((name_pos[0]<18||name_pos[1]<18)&&(uint16_t)(TM2D-batch_began)<28600)signal_update();
+            while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-batch_began)<(tones.up_qam.symbol>=128&&tones.up_qam.bits.work<5?31000:29900)&&tones.stage!=DONE)
                 if(!duplex_drain_up(&tones))break;
             unsigned used=(uint16_t)(TM2D-drain_start);
             meter_cycles+=used;sum_cycles+=used;
@@ -994,8 +1005,8 @@ void gba_main(void)
 #ifdef GBA_DUPLEX
         DEBUG.overlap=tones.overlap_samples;
 #endif
-        DEBUG.source_symbols=tones.source_symbols; DEBUG.source_crc=tones.source_crc;
-        DEBUG.up_symbols=tones.up_symbols;DEBUG.up_crc=tones.up_crc;DEBUG.dil_crc=tones.dil_crc;
+        DEBUG.source_symbols=TX_SOURCE.source_symbols; DEBUG.source_crc=TX_SOURCE.source_crc;
+        DEBUG.up_symbols=TX_UP.up_symbols;DEBUG.up_crc=TX_UP.up_crc;DEBUG.dil_crc=TX_SOURCE.dil_crc;
         if(tones.stage!=DEBUG.stage) status(tones.stage);
         #ifdef GBA_NEGOTIATE
         unsigned keys=(~KEYINPUT)&255;

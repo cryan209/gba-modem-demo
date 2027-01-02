@@ -9,6 +9,7 @@ typedef struct {
     unsigned pos;
 #endif
     up_bits_t bits;
+    /* Host: time in 1/25-sample units. ARM: sample index <<5 | phase. */
     uint32_t next_q,symbol,hash,recent;
     int16_t data_gain[7][2];
     int32_t fit_i,fit_q,energy,gain_i,gain_q,inv_i,inv_q;

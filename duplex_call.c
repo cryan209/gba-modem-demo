@@ -3,7 +3,7 @@
 #include "duplex_call.h"
 #include "protocol_fixture.h"
 #ifdef GBA_NEGOTIATE
-#define CALL_TAIL_MS 1600
+#define CALL_TAIL_MS 1200
 #include "data_payload.h"
 #include "dil_profiles.h"
 #else
@@ -114,7 +114,7 @@ void duplex_reset(duplex_call_t *s)
     dil_rx_init(&s->dil);
     s->p4_index=s->p4_active=0;
     s->data_active=s->data_mask=s->data_failed=s->cp_mask=s->cp_failed=0;
-    s->up_qam_active=0;
+    s->up_qam_active=0;s->fast_end=0;
 #if defined(__arm__) && !defined(__APPLE__)
     up_queue.write=up_queue.read=up_queue.peak=0;
 #endif
@@ -436,7 +436,7 @@ static void receive_data(duplex_call_t *s)
  * FIFO lets the receiver borrow spare cycles without delaying audio. */
 static inline void up_qualified(duplex_call_t *s)
 {
-    if(s->up_qam.failed||(s->up_qam.symbol>=118&&(s->up_qam.b1_bad||s->up_qam.b1_good!=26))){
+    if(s->up_qam.failed||(s->up_qam.symbol==118&&(s->up_qam.b1_bad||s->up_qam.b1_good!=26))){
         s->up_qam.failed=1;s->end=s->t;s->stage=DONE;
     }
 }
@@ -449,18 +449,20 @@ __attribute__((noinline)) unsigned duplex_drain_up(duplex_call_t *s)
     unsigned w=up_queue.write;
     if(r->bits.work)return up_bits_active(&r->bits);
     if(r->symbol==128){
-        r->next_q=stage_samples[UP_B1]*25+865;r->rot=0;
+        r->next_q=((stage_samples[UP_B1]+35u)<<5)|10u;r->rot=0;
     }
-    unsigned n=(r->next_q+24)/25;
+    unsigned n=r->next_q>>5;
     if(n>=w){
         if(w>=stage_samples[UP_B1]+stage_samples[UP_DATA])up_queue.read=w;
         return 0;
     }
-    unsigned frac=n*25-r->next_q,idx=n&(UP_QUEUE_N-1);
+    unsigned frac=r->next_q&31,idx=n&(UP_QUEUE_N-1);
     /* A 19-sample mirrored tail keeps a reverse read contiguous at wrap. */
     if(idx<18)idx+=UP_QUEUE_N;
     up_qam_observe(r,&up_queue_pcm[idx],frac);
-    r->next_q+=64;
+    /* 64/25 samples per symbol: advance by 3 (+11 fractional)
+     * or 2 (-14 fractional). Avoid the divide in the RX hot path. */
+    r->next_q+=frac<14?107u:50u;
     up_queue.read=n-18;
     up_qualified(s);
     return 1;
@@ -479,12 +481,11 @@ __attribute__((noinline)) static void receive_up_qam(duplex_call_t *s)
     int sample=(s->mute&1)?0:s->caller.m.line_value;
 #if defined(__arm__) && !defined(__APPLE__)
     unsigned w=up_queue.write,lag=w-up_queue.read;
-    if(lag>=UP_QUEUE_N){s->up_qam.failed=1;s->end=s->t;s->stage=DONE;return;}
+    if(lag>=UP_QUEUE_N){up_queue.peak=lag;s->up_qam.failed=1;s->end=s->t;s->stage=DONE;return;}
     if(sample< -16384||sample>=16384){s->up_qam.failed=1;s->end=s->t;s->stage=DONE;return;}
     unsigned idx=w&(UP_QUEUE_N-1);int16_t v=(int16_t)(sample>>4);
     up_queue_pcm[idx]=v;if(idx<19)up_queue_pcm[idx+UP_QUEUE_N]=v;
     up_queue.write=w+1;
-    if(lag+1>up_queue.peak)up_queue.peak=lag+1;
 #else
     if(t==s->caller.e[24].start)up_qam_data(&s->up_qam);
     up_qam_push(&s->up_qam,sample);
@@ -507,6 +508,17 @@ static int8_t lane_sample(call_lane_t *lane,uint32_t t,unsigned *active)
 }
 void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
 {
+#ifdef GBA_NEGOTIATE
+    /* Stable duplex DATA: no phase dispatch until one bearer ends. */
+    if(s->t<s->fast_end&&s->stage!=DONE){
+        *left=tones_render(&s->caller.m);*right=tones_render(&s->answer.m);
+        s->t++;s->overlap_samples++;
+        data_rx_push(&s->data,(s->mute&2)?0:s->answer.m.line_value);
+        if(s->data.failed){s->data_failed=s->data.failed;s->end=s->t;s->stage=DONE;s->fast_end=0;}
+        else receive_up_qam(s);
+        goto stats;
+    }
+#endif
     *left=*right=0;
     if(s->t>=s->end){
 #ifdef GBA_NEGOTIATE
@@ -568,8 +580,16 @@ void duplex_next(duplex_call_t *s,int8_t *left,int8_t *right)
 #ifdef GBA_NEGOTIATE
     if(s->cp_mask==7&&s->stage!=DONE&&a&&(s->caller.m.stage==UP_B1||s->caller.m.stage==UP_DATA))
         receive_up_qam(s);
+    if(s->stage==UP_DATA&&s->caller.m.stage==UP_DATA&&s->answer.m.stage==DATA&&
+       s->data_active&&s->data_mask==1&&s->data.mode&&s->up_qam_active){
+        uint32_t a=s->caller.e[24].end,b=s->answer.e[20].end;
+        s->fast_end=a<b?a:b;
+    }
+stats: ;
 #endif
+#if !defined(__arm__) || defined(__APPLE__)
     s->source_symbols=s->answer.m.source_symbols;s->source_crc=s->answer.m.source_crc;
     s->up_symbols=s->caller.m.up_symbols;s->up_crc=s->caller.m.up_crc;
     s->dil_crc=s->answer.m.dil_crc;
+#endif
 }

@@ -1650,3 +1650,48 @@ of buffered receive work.
   are about 1.9% lower than v0.29.0 despite computing the mapper.
   FIFO polling peaks at 16,655 samples and drains before DONE.
   Still buffered reception rather than a sustained real-time modem.
+
+
+## Lower-latency upstream receive (v0.31.0)
+
+Stable overlapping DATA now bypasses the completed training dispatcher
+until the first scheduled bearer end. The exact same two transmitters,
+downstream demodulator and upstream line queue still execute at each
+sample. A paired host test disables the optimization on one independent
+call: 16,346 bypassed samples, all active waveform samples, source
+checksums and both decoded payloads identical. The hardware reads
+transmitter telemetry once per audio block rather than recopying five
+counters on every sample. Queue high-water is sampled just before drain
+instead of per-sample/per-decision (exact because writes are monotonic
+between drains).
+
+ARM7 uses a packed integer sample index/fraction recurrence for the
+64/25 symbol timing grid. The 19-tap inverse FIR and exact hard decisions
+are unchanged. Tests compare 12,800 recurrence steps against the original
+division-based timing. Receive scheduling reserves more cycles for the
+short, bounded data-mode observation/trellis steps and retains the
+conservative budget for longer HDLC and shell work. Training tables
+move to ROM/EWRAM to keep at least 4 KiB of internal stack.
+
+* Default DMA/Halt peak queued input falls from 15,310 to **10,989
+  samples (1.34 s, 28.2% less)**. The receiver is done about 0.58 s
+  after active audio, versus about 0.8 s previously. The DMA input
+  ring returns to 16,384 samples (32 KiB); the polling fallback keeps
+  its 32,768-sample ring and peaks at 14,298 samples.
+* The quiet tail falls from 1.6 to **1.2 seconds**. 150,278 stereo
+  source frames, hash `c5a79321`; no active waveform changes.
+  All three actual speaker paths agree on 1,202,750 aligned sample
+  values. 28 upstream CRC-valid HDLC frames (7,168 bytes) and 50
+  downstream (12,800 bytes), no audio underruns across five UI profiles.
+* DMA/Halt CPU averages 57.93%, peak 97.72%; FIFO polling averages
+  54.04%, peak 96.01%. Total measured DMA batch cycles are about
+  2.7% lower than v0.30.0. The receiver still has a substantial queue,
+  not a sustained real-time data pump.
+
+Two experimental shortcuts were rejected: 11–15-tap inverse filters
+did not recover the original waveform reliably; a 17-tap filter
+recovered the demo but failed independent randomized QAM. A packed
+odd-lattice TX filter with a common rounded amplitude scale changed
+the monitor waveform and was not a sufficiently compelling speed
+gain. The released version retains the original exact fixed-point
+pulse shaper and 19-tap receiver.

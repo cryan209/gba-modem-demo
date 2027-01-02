@@ -96,7 +96,21 @@ static void check_hdlc(void){
     }
     puts("HDLC: eight octet alignments, corrupt frame rejected and next frame recovered");
 }
+static void check_phase_cursor(void){
+    /* Verify the integer sample/phase recurrence used by ARM against
+       the original division-based clock for both B1 and data origins. */
+    for(unsigned origin=0;origin<=328;origin+=328){
+        unsigned q=origin*25+865,p=((origin+35)<<5)|10;
+        for(unsigned k=0;k<6400;k++){
+            unsigned n=(q+24)/25,frac=n*25-q;
+            assert((p>>5)==n&&(p&31)==frac);
+            q+=64;p+=(p&31)<14?107:50;
+        }
+    }
+    puts("12800 exact rational receiver sample/phase cursor steps");
+}
 int main(void){
+    check_phase_cursor();
     check_hdlc();
     reject_mapping();
     modem_tones_t s={0};up_qam_rx_t r;tones_reset(&s);tones_enter(&s,DONE);tones_enter(&s,UP_E);

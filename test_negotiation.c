@@ -62,8 +62,29 @@ static void run(demo_t *s,unsigned fault)
         int8_t x,y;demo_next(s,&x,&y);
     }
 }
+/* Exercise the optimized stable DATA path against the original phase
+ * dispatcher at every sample. Neither peer shares TX/RX signal state. */
+static void compare_data_dispatch(void){
+    demo_t fast,slow;
+    demo_reset(&fast);demo_reset(&slow);
+    unsigned bypass=0;
+    while(fast.stage!=DONE){
+        assert(slow.stage!=DONE);
+        if(fast.t<fast.fast_end)bypass++;
+        slow.fast_end=0; /* use the full dispatcher for every sample */
+        int8_t fl,fr,sl,sr;
+        demo_next(&fast,&fl,&fr);demo_next(&slow,&sl,&sr);
+        assert(fl==sl&&fr==sr&&fast.t==slow.t&&fast.stage==slow.stage);
+        assert(fast.source_crc==slow.source_crc&&fast.up_crc==slow.up_crc);
+    }
+    assert(slow.stage==DONE&&bypass>15000);
+    assert(fast.data.byte_hash==slow.data.byte_hash&&fast.data.bytes==slow.data.bytes);
+    assert(fast.up_qam.bits.hash==slow.up_qam.bits.hash&&fast.up_qam.bits.hdlc.hash==slow.up_qam.bits.hdlc.hash);
+    printf("Stable DATA dispatch: %u bypassed samples, both complete calls byte-identical\n",bypass);
+}
 int main(void)
 {
+    compare_data_dispatch();
     demo_t normal,s;run(&normal,0);
     printf("Ja frames %u fail %u hash %08x primary fail %u\n",normal.ja_frames,normal.ja_bad,normal.ja_hash,normal.primary_failed);
     printf("P4 %x fail %u ri %u bar %u trn %u/%u MP %u/%u drn %u mask %x\n",normal.p4.mask,normal.p4.failed,normal.p4.ri_good,normal.p4.bar_good,normal.p4.trn_good,normal.p4.trn_bad,normal.p4.mp_frames,normal.p4.mpa_frames,normal.p4.drn,normal.p4.rate_mask);

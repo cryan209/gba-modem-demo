@@ -5,7 +5,12 @@
 #define COLD
 #endif
 /* Q12 two-cos coefficient, 8192 Hz internal line. */
-static const int16_t coeff[PROBE_BINS]={
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+#define PROBE_TABLE __attribute__((section(".ewram_init")))
+#else
+#define PROBE_TABLE
+#endif
+static const int16_t coeff[PROBE_BINS] PROBE_TABLE={
     8138,7976,7709,7340,6874,5676,4179,3343,2462,615,-327,-1264,-3077,-3928,-4727,-5464,-6129,-6712,-7207,-7606,-7905,6317,4960,1549,-2185
 };
 COLD void probe_rx_init(probe_rx_t *r)

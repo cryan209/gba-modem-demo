@@ -19,7 +19,13 @@ COLD void up_qam_cache(const uint32_t *p){active_fir=(const uint32_t (*)[19])p;}
 #define DELAY_Q 865u
 COLD void up_qam_init(up_qam_rx_t *r){
     up_bits_init(&r->bits);
-    r->symbol=r->rot=0;r->next_q=DELAY_Q;
+    r->symbol=r->rot=0;
+#if defined(__arm__) && !defined(__APPLE__)
+    /* Packed integer sample index and fractional phase, 35/10 for B1. */
+    r->next_q=(35u<<5)|10u;
+#else
+    r->next_q=DELAY_Q;
+#endif
 #if !defined(__arm__) || defined(__APPLE__)
     r->t=r->data_q=r->pos=0;
     for(unsigned i=0;i<38;i++)r->pcm[i]=0;
@@ -32,7 +38,7 @@ COLD void up_qam_data(up_qam_rx_t *r){r->data_q=r->t*25+DELAY_Q;}
 #endif
 /* Independent bounded fixed-point complex sum. Low 22 bits contain
  * signed Q; subtracting it yields I. Sample is in the short multiplier. */
-__attribute__((noinline)) static int64_t up_filter(const int16_t *x,const uint32_t *f){
+static inline int64_t up_filter(const int16_t *x,const uint32_t *f){
 #if defined(__arm__) && !defined(__APPLE__)
     uint32_t lo=0,hi=0;unsigned groups=6,v;
     __asm__ volatile(
@@ -125,7 +131,7 @@ __attribute__((noinline)) static void up_symbol(up_qam_rx_t *r,int i,int q){
 void up_qam_observe(up_qam_rx_t *r,const int16_t *newest,unsigned frac){
     int64_t v=up_filter(newest,active_fir[frac]);
     int32_t q=(int32_t)((uint32_t)v<<10)>>10;
-    int32_t i=(int32_t)((v-q)>>22);
+    int32_t i=(int32_t)(((uint32_t)v>>22)|((uint32_t)(v>>32)<<10))+(q<0);
     up_symbol(r,i>>4,q>>4);
 }
 #else
@@ -139,7 +145,7 @@ void up_qam_push(up_qam_rx_t *r,int sample){
     unsigned frac=n-r->next_q;r->next_q+=64;
     int64_t v=up_filter(r->pcm+r->pos,active_fir[frac]);
     int32_t q=(int32_t)((uint32_t)v<<10)>>10;
-    int32_t i=(int32_t)((v-q)>>22);
+    int32_t i=(int32_t)(((uint32_t)v>>22)|((uint32_t)(v>>32)<<10))+(q<0);
     i>>=4;q>>=4;
     up_symbol(r,i,q);
 }
