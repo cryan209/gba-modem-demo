@@ -1,3 +1,4 @@
+#include "up_payload_expect.h"
 /* Headless mGBA regression: emulated ARM instructions, timer/FIFO audio
  * and RAM counters, independently compare with the native DSP function. */
 #include <stdio.h>
@@ -245,12 +246,14 @@ int main(int argc,char **argv) {
     for(unsigned k=0;k<6;k++)oracle_ok &= core->busRead16(core,0x05000000+2*(143+k))==(31|(23<<5)|(8<<10));
     printf("ARM ED %u/%u B1 %u/%u data mask %x fail %u symbols %u bits %u frames %u bytes %u bad %u hash %08x stuffed %u bit hash %08x\n",
         read32(core,88),read32(core,89),read32(core,92),read32(core,93),read32(core,90),read32(core,91),read32(core,94),read32(core,95),read32(core,96),read32(core,97),read32(core,98),read32(core,99),read32(core,100),read32(core,101));
-    oracle_ok &= expected==0x611a6197u && read32(core,88)==24&&!read32(core,89)&&read32(core,90)==3&&!read32(core,91)&&read32(core,92)==2016&&!read32(core,93)&&read32(core,94)==DATA_SAMPLES&&read32(core,95)==DATA_PAYLOAD_BITS&&read32(core,96)==DATA_PAYLOAD_FRAMES&&read32(core,97)==DATA_PAYLOAD_BYTES&&!read32(core,98)&&read32(core,99)==DATA_PAYLOAD_HASH&&read32(core,100)==DATA_PAYLOAD_STUFFED&&read32(core,101)==host.data.bit_hash;
+    oracle_ok &= expected==0xb11acf39u && read32(core,88)==24&&!read32(core,89)&&read32(core,90)==3&&!read32(core,91)&&read32(core,92)==2016&&!read32(core,93)&&read32(core,94)==DATA_SAMPLES&&read32(core,95)==DATA_PAYLOAD_BITS&&read32(core,96)==DATA_PAYLOAD_FRAMES&&read32(core,97)==DATA_PAYLOAD_BYTES&&!read32(core,98)&&read32(core,99)==DATA_PAYLOAD_HASH&&read32(core,100)==DATA_PAYLOAD_STUFFED&&read32(core,101)==host.data.bit_hash;
     printf("ARM upstream QAM B1 %u/%u, data %u/%u, hash %08x fail %u, queue peak %u pending %u\n",
       read32(core,124),read32(core,125),read32(core,126),read32(core,127),read32(core,128),read32(core,130),read32(core,131),read32(core,132));
-    oracle_ok &= read32(core,124)==26&&!read32(core,125)&&read32(core,126)==6387&&!read32(core,127)&&read32(core,128)==0x4fd721bfu&&!read32(core,130)&&!read32(core,132);
+    oracle_ok &= read32(core,124)==26&&!read32(core,125)&&read32(core,126)==6387&&!read32(core,127)&&read32(core,128)==UP_IQ_HASH&&!read32(core,130)&&!read32(core,132);
     printf("ARM upstream bits: %u frames %u bytes %u bad %u trellis %u flags hash %08x\n",read32(core,133),read32(core,134),read32(core,135),read32(core,136),read32(core,137),read32(core,138));
-    oracle_ok &= read32(core,133)==798&&read32(core,134)==7780&&!read32(core,135)&&!read32(core,136)&&read32(core,137)==7780&&read32(core,138)==0xc0ff6b95u;
+    oracle_ok &= read32(core,133)==798&&read32(core,134)==7780&&!read32(core,135)&&!read32(core,136)&&read32(core,137)==UP_RAW_FLAGS&&read32(core,138)==UP_RAW_HASH;
+    printf("ARM upstream HDLC %u frames %u payload bytes %u bad hash %08x\n",read32(core,140),read32(core,141),read32(core,142),read32(core,143));
+    oracle_ok &= read32(core,140)==UP_PAYLOAD_FRAMES&&read32(core,141)==UP_PAYLOAD_BYTES&&!read32(core,142)&&read32(core,143)==UP_PAYLOAD_HASH;
     printf("IWRAM cache %u words/%u region, exact data tables %s\n",read32(core,122),read32(core,123),overlay_data_ok(core)?"PASS":"FAIL");
     oracle_ok &= training_n&&overlay_data_ok(core);
     printf("ARM upstream CP mask %x fail %u headers %08x %08x %08x\n",read32(core,115),read32(core,116),read32(core,117),read32(core,118),read32(core,119));
@@ -337,7 +340,7 @@ int main(int argc,char **argv) {
     }
 #ifdef GBA_NEGOTIATE
     printf("IWRAM restored all %u training words and reacquired data cache: %s\n",training_n,restored==1&&overlay_data_ok(core)?"PASS":"FAIL");
-    ok &= restored==1&&overlay_data_ok(core)&&read32(core,124)==26&&read32(core,126)==6387&&read32(core,128)==0x4fd721bf&&!read32(core,132)&&read32(core,134)==7780&&read32(core,138)==0xc0ff6b95u;
+    ok &= restored==1&&overlay_data_ok(core)&&read32(core,124)==26&&read32(core,126)==6387&&read32(core,128)==UP_IQ_HASH&&!read32(core,132)&&read32(core,134)==7780&&read32(core,138)==UP_RAW_HASH&&read32(core,140)==UP_PAYLOAD_FRAMES&&read32(core,141)==UP_PAYLOAD_BYTES&&!read32(core,142)&&read32(core,143)==UP_PAYLOAD_HASH;
 #endif
     ok &= read32(core,5)==3 && read32(core,1)==count && read32(core,2)==expected
        && read32(core,4)==0 && read32(core,3)==DONE

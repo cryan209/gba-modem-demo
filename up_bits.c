@@ -7,7 +7,64 @@
 #define COLD
 #endif
 #include "up_bits_tables.h"
+#include "up_hdlc_tables.h"
+/* Receive only from the recovered octet stream, with seven undecided
+ * bits retained for flags crossing octet boundaries. CRC excludes flags,
+ * and only FCS-valid information bytes update the public hash. */
+#if defined(__arm__) && !defined(__APPLE__)
+uint32_t up_hdlc_log[32] __attribute__((section(".ewram")));
+#else
+uint32_t up_hdlc_log[32];
+#endif
+COLD void up_hdlc_init(up_hdlc_t *r){
+    r->hash=r->working_hash=2166136261u;r->recent=r->valid_recent=0;
+    r->bytes=r->frames=r->bad=r->frame_bytes=r->raw=0;r->crc=65535;
+    r->raw_count=r->sync=r->ones=r->bit_count=r->byte=r->tail0=r->tail1=r->aborted=0;
+}
+static inline void hdlc_consume(up_hdlc_t *r,unsigned x,unsigned n){
+    if(!n||!r->sync||r->aborted)return;
+    unsigned q=up_unstuff[r->ones][(1u<<n)|(x&((1u<<n)-1))];
+    if(q&0x8000){r->aborted=1;return;}
+    r->ones=(q>>12)&7;
+    n=r->bit_count+((q>>8)&15);
+    unsigned b=r->byte|((q&255)<<r->bit_count);
+    if(n>=8){
+        unsigned v=b&255,c=r->crc;
+        r->crc=(c>>8)^up_crc[(c^v)&255];
+        if(r->frame_bytes>=2){
+            r->working_hash=(r->working_hash^r->tail0)*16777619u;
+            r->recent=(r->recent<<8)|r->tail0;
+        }
+        r->tail0=r->tail1;r->tail1=v;r->frame_bytes++;
+        b>>=8;n-=8;
+    }
+    r->byte=b;r->bit_count=n;
+}
+COLD static void hdlc_flag(up_hdlc_t *r){
+    if(r->sync&&(r->frame_bytes||r->bit_count||r->aborted)){
+        if(!r->aborted&&r->frame_bytes>=2&&!r->bit_count&&r->crc==0xf0b8){
+            up_hdlc_log[r->frames&31]=r->recent;
+            r->frames++;r->bytes+=r->frame_bytes-2;r->hash=r->working_hash;
+            r->valid_recent=r->recent;
+        }else r->bad++;
+    }
+    r->ones=r->byte=r->bit_count=r->aborted=0;r->frame_bytes=0;
+    r->crc=65535;r->working_hash=r->hash;r->sync=1;r->recent=0;
+}
+COLD void up_hdlc_byte(up_hdlc_t *r,unsigned b){
+    unsigned n=r->raw_count+8,x=r->raw|((b&255)<<r->raw_count);
+    unsigned span=n-7;
+    unsigned flags=(x>>1)&(x>>2)&(x>>3)&(x>>4)&(x>>5)&(x>>6)&~x&~(x>>7)&((1u<<span)-1);
+    if(flags){
+        unsigned j=0;while(!(flags&1)){flags>>=1;j++;}
+        hdlc_consume(r,x,j);hdlc_flag(r);
+        n-=j+8;x>>=j+8;
+    }else{hdlc_consume(r,x,span);x>>=span;n=7;}
+    r->raw=x;r->raw_count=n;
+}
+
 COLD void up_bits_init(up_bits_t *r){
+    up_hdlc_init(&r->hdlc);
     r->hist=UP_GPA_B1;r->z=UP_Z_B1;r->state=UP_TRELLIS_B1;r->epoch=0;
     r->hash=2166136261u;r->bytes=r->frames=r->bad=r->trellis_bad=r->flags=r->recent=0;
     r->pos=r->partial=r->residue=r->work=0;
@@ -21,7 +78,7 @@ static inline void field(up_bits_t *r,uint32_t x,unsigned n){
     y=(y<<r->residue)|r->partial;r->residue+=n;
     if(r->residue>=8){
         unsigned b=y&255;r->recent=(r->recent<<8)|b;r->hash=(r->hash^b)*16777619u;r->bytes++;
-        r->flags+=(b==0x7e);y>>=8;r->residue-=8;
+        r->flags+=(b==0x7e);up_hdlc_byte(&r->hdlc,b);y>>=8;r->residue-=8;
     }
     r->partial=y;
 }

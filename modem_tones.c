@@ -621,7 +621,7 @@ static int shaped_next(modem_tones_t *s)
 #ifdef GBA_NEGOTIATE
     /* Separate higher-resolution virtual line. Speaker quantisation
      * and monitor gain do not enter a data-mode receiver. */
-    if(s->stage==UP_B1||s->stage==UP_DATA)s->line_value=y>>1;
+    if(s->stage==UP_B1||s->stage==UP_DATA)s->line_value=y>>2;
 #endif
     int out=Q14(y*(info?56:46));
     if(info&&(s->stage==INFO_A0||s->stage==INFO_A1))out+=Q14(28*wave(&s->phase2,STEP(1800)));

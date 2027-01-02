@@ -2,6 +2,15 @@
 #define BAUD_UP_BITS_H
 #include <stdint.h>
 typedef struct {
+    uint32_t hash,working_hash,recent,valid_recent;
+    uint16_t bytes,frames,bad,frame_bytes,crc,raw;
+    uint8_t raw_count,sync,ones,bit_count,byte,tail0,tail1,aborted;
+} up_hdlc_t;
+extern uint32_t up_hdlc_log[32];
+void up_hdlc_init(up_hdlc_t *r);
+void up_hdlc_byte(up_hdlc_t *r,unsigned b);
+typedef struct {
+    up_hdlc_t hdlc;
     uint32_t hist,hash,recent,bytes,frames,bad,trellis_bad,flags;
     uint16_t points[8];
     uint32_t shell;

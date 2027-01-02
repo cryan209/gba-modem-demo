@@ -11,6 +11,7 @@
 #include "../../v90_dil_presets.h"
 #include "courier_ja_capture.h"
 #include "courier_dil_gain.h"
+#include "up_payload_source.h"
 #include "../../v8bis_fsm.h"
 #include "../../v8bis_msg.h"
 
@@ -115,7 +116,7 @@ static void v8bis_ref(void) {
     v8bis_fsm_message(&r,&decoded);
     assert(i.state==V8BIS_S_MS_MODE && r.state==V8BIS_S_MS_MODE);
 }
-static int flag_bit(void *ptr){unsigned *p=ptr;return (0x7e>>((*p)++&7))&1;}
+static int payload_bit(void *ptr){unsigned *p=ptr;unsigned n=(*p)++;return ((n/8<sizeof up_source?up_source[n/8]:0x7e)>>(n&7))&1;}
 int main(int argc,char **argv) {
     /* Same independent scripted events as the GBA, using actual
      * production bit encoders. No samples or codeword arrays are embedded. */
@@ -220,7 +221,7 @@ int main(int argc,char **argv) {
      * finite all-ones training vector; export its actual normalized
      * CONSTELLATION POINTS, not audio, for the on-device RRC modulator. */
     unsigned flag_position=0;
-    v34_state_t *v=v34_init(NULL,3200,31200,true,true,flag_bit,&flag_position,NULL,NULL);
+    v34_state_t *v=v34_init(NULL,3200,31200,true,true,payload_bit,&flag_position,NULL,NULL);
     assert(v && v34_v90_begin_tx_data(v,13,0,0,0,NULL)==0);
     int b1n=v->tx.parms.p*8;
     printf("#define UP_B1_N %d\nstatic const int16_t UP_B1_IQ[%d][2]={\n",b1n,b1n);

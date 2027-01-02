@@ -3,7 +3,7 @@
 #include "duplex_call.h"
 #include "protocol_fixture.h"
 #ifdef GBA_NEGOTIATE
-#define CALL_TAIL_MS 1800
+#define CALL_TAIL_MS 2400
 #include "data_payload.h"
 #include "dil_profiles.h"
 #else

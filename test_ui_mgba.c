@@ -1,3 +1,4 @@
+#include "up_payload_expect.h"
 /* Exercise the released cartridge itself, including key-driven full calls. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,7 +49,7 @@ int main(int argc,char **argv){
         if(profile==3)assert(rd(c,59)==30000&&rd(c,61)==13&&rd(c,53)>14000);
         assert(rd(c,11)==((unsigned[]){0xdac88ec5,0xde847f7d,0x987e8ccd,0x7afa4c07,0x703415bd})[profile]);
         assert(rd(c,90)==3&&rd(c,97)==12800&&rd(c,99)==0x42452ac5&&rd(c,4)==0&&rd(c,15)<8192);
-        frames(c,70);assert(rd(c,115)==7&&!rd(c,116)&&rd(c,120)==7&&rd(c,121)==3&&rd(c,122)==1147);assert(rd(c,124)==26&&!rd(c,125)&&rd(c,126)==6387&&!rd(c,127)&&rd(c,128)==0x4fd721bf&&!rd(c,130)&&!rd(c,132));assert(rd(c,133)==798&&rd(c,134)==7780&&!rd(c,135)&&!rd(c,136)&&rd(c,137)==7780&&rd(c,138)==0xc0ff6b95u);assert(rd(c,112)==50&&rd(c,114)==50);printf("  All %u TX / %u RX payload frames logged (%u events)\n",rd(c,114),rd(c,112),rd(c,113));panel(video,"/tmp/baud-log.ppm");key(c,8);frames(c,5);assert(rd(c,105)==2);
+        frames(c,70);assert(rd(c,115)==7&&!rd(c,116)&&rd(c,120)==7&&rd(c,121)==3&&rd(c,122)==1147);assert(rd(c,124)==26&&!rd(c,125)&&rd(c,126)==6387&&!rd(c,127)&&rd(c,128)==UP_IQ_HASH&&!rd(c,130)&&!rd(c,132));assert(rd(c,133)==798&&rd(c,134)==7780&&!rd(c,135)&&!rd(c,136)&&rd(c,137)==UP_RAW_FLAGS&&rd(c,138)==UP_RAW_HASH);assert(rd(c,140)==UP_PAYLOAD_FRAMES&&rd(c,141)==UP_PAYLOAD_BYTES&&!rd(c,142)&&rd(c,143)==UP_PAYLOAD_HASH&&rd(c,144)==UP_PAYLOAD_FRAMES);assert(rd(c,112)==50&&rd(c,114)==50);printf("  All %u TX / %u RX payload frames logged (%u events)\n",rd(c,114),rd(c,112),rd(c,113));panel(video,"/tmp/baud-log.ppm");key(c,8);frames(c,5);assert(rd(c,105)==2);
     }
     key(c,128);key(c,128);assert(rd(c,109)==2&&rd(c,108)==DIL);key(c,1);frames(c,180);
     printf("loop signal %u repeats %u misses %u\n",rd(c,110),rd(c,111),rd(c,4));assert(rd(c,110)==DIL&&rd(c,111)>1&&rd(c,4)==0);

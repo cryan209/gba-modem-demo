@@ -1,3 +1,5 @@
+#include "up_payload_expect.h"
+#include "up_payload_source.h"
 #include "up_qam_rx.h"
 #include "modem_tones.h"
 #include "protocol_fixture.h"
@@ -76,7 +78,26 @@ static void reject_mapping(void){
     }
     assert(r.bad==1&&!r.bytes&&!r.frames);
 }
+static void check_hdlc(void){
+    for(unsigned shift=0;shift<8;shift++)for(unsigned corrupt=0;corrupt<2;corrupt++){
+        up_hdlc_t h;up_hdlc_init(&h);
+        unsigned v=0,n=shift;
+        for(unsigned k=0;k<sizeof up_source;k++){
+            unsigned b=up_source[k];
+            if(corrupt&&k==4)b^=1; /* first data byte, not flag */
+            v|=b<<n;
+            up_hdlc_byte(&h,v&255);v>>=8;
+        }
+        up_hdlc_byte(&h,v);
+        assert(h.frames==UP_PAYLOAD_FRAMES-corrupt);
+        assert(h.bytes==UP_PAYLOAD_BYTES-corrupt*256);
+        assert(h.bad==corrupt);
+        if(!corrupt)assert(h.hash==UP_PAYLOAD_HASH);
+    }
+    puts("HDLC: eight octet alignments, corrupt frame rejected and next frame recovered");
+}
 int main(void){
+    check_hdlc();
     reject_mapping();
     modem_tones_t s={0};up_qam_rx_t r;tones_reset(&s);tones_enter(&s,DONE);tones_enter(&s,UP_E);
     for(unsigned k=0;k<stage_samples[UP_E];k++)tones_render(&s);
@@ -86,9 +107,11 @@ int main(void){
         tones_enter(&s,stages[j]);if(j)up_qam_data(&r);
         for(unsigned k=0;k<stage_samples[stages[j]];k++){tones_render(&s);up_qam_push(&r,s.line_value);}
     }
-    assert(r.b1_good==26&&!r.b1_bad&&r.good==6387&&!r.bad&&!r.failed&&r.hash==0x4fd721bfu);
-    assert(r.bits.frames==798&&r.bits.bytes==7780&&r.bits.flags==7780&&!r.bits.bad&&!r.bits.trellis_bad&&r.bits.hash==0xc0ff6b95u);
-    puts("Recovered 7780 HDLC flag bytes from 798 actual 78-bit frames");
+    fprintf(stderr,"actual B1 %u/%u QAM %u/%u hash %08x fail %u raw %u/%u/%u/%u %08x HDLC %u/%u/%u %08x\n",r.b1_good,r.b1_bad,r.good,r.bad,r.hash,r.failed,r.bits.frames,r.bits.bytes,r.bits.bad,r.bits.trellis_bad,r.bits.hash,r.bits.hdlc.frames,r.bits.hdlc.bytes,r.bits.hdlc.bad,r.bits.hdlc.hash);
+    assert(r.b1_good==26&&!r.b1_bad&&r.good==6387&&!r.bad&&!r.failed&&r.hash==UP_IQ_HASH);
+    assert(r.bits.frames==798&&r.bits.bytes==7780&&r.bits.flags==UP_RAW_FLAGS&&!r.bits.bad&&!r.bits.trellis_bad&&r.bits.hash==UP_RAW_HASH);
+    assert(r.bits.hdlc.frames==UP_PAYLOAD_FRAMES&&r.bits.hdlc.bytes==UP_PAYLOAD_BYTES&&!r.bits.hdlc.bad&&r.bits.hdlc.hash==UP_PAYLOAD_HASH);
+    puts("Recovered 7168 FCS-valid upstream payload bytes from 28 HDLC frames");
     puts("Native live fixed-point waveform: 26 held-out B1 and 6387 data constellation points exact");
     for(unsigned t=0;t<16;t++)for(unsigned f=0;f<3;f++)varied(t,f,0);
     for(unsigned t=0;t<4;t++)varied(t,0,1);
