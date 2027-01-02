@@ -116,6 +116,7 @@ typedef struct {
 #ifdef GBA_NEGOTIATE
     uint32_t ui_page,selected_profile,menu_profile,menu_signal,menu_item,lab_signal,lab_loops,logged_frames,log_events,logged_tx_frames;
     uint32_t cp_mask,cp_failed,cp_body[3],cp_logged;
+    uint32_t overlay_state,overlay_words,overlay_capacity;
 #endif
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
@@ -301,6 +302,8 @@ __attribute__((section(".romtext"),noinline)) static void receiver_panel_update(
     DEBUG.pp_good=tones.pp_good; DEBUG.pp_bad=tones.pp_bad; DEBUG.trn_good=tones.trn_good; DEBUG.trn_bad=tones.trn_bad;
     DEBUG.pp_crc=tones.pp_crc;DEBUG.trn_crc=tones.trn_crc;
     DEBUG.cp_mask=tones.cp_mask;DEBUG.cp_failed=tones.cp_failed;
+    DEBUG.overlay_state=tones_overlay_state;DEBUG.overlay_words=tones_overlay_words;
+    DEBUG.overlay_capacity=tones_overlay_capacity();
     for(unsigned k=0;k<3;k++)DEBUG.cp_body[k]=tones.cp_body[k];
     DEBUG.ja_frames=tones.ja_frames;DEBUG.ja_bad=tones.ja_bad;DEBUG.ja_hash=tones.ja_hash;PAL[151]=tones.ja_frames?LIT_L:DIM;
     PAL[137]=(tones.primary_mask&1)?LIT_L:DIM;PAL[138]=(tones.primary_mask&2)?LIT_L:DIM;
@@ -524,6 +527,9 @@ __attribute__((section(".romtext"),noinline))
 #endif
 static void reset(void)
 {
+#ifdef GBA_NEGOTIATE
+    tones_overlay_reset();
+#endif
     demo_reset(&tones);
 #ifdef GBA_AUDIO_DMA
     DMADEBUG.magic=0x444d4131;DMADEBUG.bursts=DMADEBUG.cycles=DMADEBUG.peak=DMADEBUG.rearms=0;
@@ -833,6 +839,10 @@ void gba_main(void)
         }
         /* DMA builds accumulate telemetry across all four FIFO words. */
         DEBUG.produced=produced; /* precise four-sample clock for receiver controls */
+#ifdef GBA_NEGOTIATE
+        if(tones_overlay_state-1<2)
+            tones_overlay_tick();
+#endif
 #ifndef GBA_AUDIO_DMA
         DEBUG.crc=crc;
 #endif

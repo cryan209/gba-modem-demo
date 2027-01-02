@@ -12,6 +12,8 @@
 #include "protocol_fixture.h"
 #ifdef GBA_NEGOTIATE
 #include "data_payload.h"
+#include "rrc_tables.h"
+extern const uint16_t gba_crc8[256],gba_unstuff[6][128];
 #endif
 #ifdef GBA_DUPLEX
 #include "font5x7.h"
@@ -56,6 +58,19 @@ static void screen(const color_t *v,const char *wav){
         fputc(v[i]&255,f);fputc((v[i]>>8)&255,f);fputc((v[i]>>16)&255,f);
     }
     fclose(f);
+}
+#endif
+#ifdef GBA_NEGOTIATE
+static int overlay_data_ok(struct mCore *core)
+{
+    if(read32(core,121)!=3||read32(core,122)!=1184||read32(core,123)<1184)return 0;
+    unsigned at=0x03000000;
+    for(unsigned p=0;p<64;p++)for(unsigned k=0;k<21;k++,at+=2)
+        if(core->busRead16(core,at)!=(uint16_t)rrc_primary[p][k])return 0;
+    for(unsigned k=0;k<256;k++,at+=2)if(core->busRead16(core,at)!=gba_crc8[k])return 0;
+    for(unsigned n=0;n<6;n++)for(unsigned k=0;k<128;k++,at+=2)
+        if(core->busRead16(core,at)!=gba_unstuff[n][k])return 0;
+    return 1;
 }
 #endif
 int main(int argc,char **argv) {
@@ -114,6 +129,9 @@ int main(int argc,char **argv) {
     uint64_t stage_cycles[STAGES]={0};
     uint32_t stage_blocks[STAGES]={0},stage_max[STAGES]={0};
     unsigned halted_frames=0,active_frames=0;
+#ifdef GBA_NEGOTIATE
+    uint32_t training[2048];unsigned training_n=0;
+#endif
     for(unsigned frame=0;frame<2400;frame++) {
         core->runFrame(core);
         short l[4096],r[4096];
@@ -131,6 +149,13 @@ int main(int argc,char **argv) {
             nb++;
         }
         uint32_t current=read32(core,3);
+#ifdef GBA_NEGOTIATE
+        if(!training_n&&current==DIAL&&read32(core,0)==0x42415544&&read32(core,123)){
+            training_n=read32(core,123);
+            if(training_n>2048)return 9;
+            for(unsigned k=0;k<training_n;k++)training[k]=core->busRead32(core,0x03000000+4*k);
+        }
+#endif
         if(read32(core,0)==0x42415544 && current!=DONE){
             active_frames++;
             if(((struct ARMCore*)core->cpu)->halted)halted_frames++;
@@ -222,6 +247,8 @@ int main(int argc,char **argv) {
     printf("ARM ED %u/%u B1 %u/%u data mask %x fail %u symbols %u bits %u frames %u bytes %u bad %u hash %08x stuffed %u bit hash %08x\n",
         read32(core,88),read32(core,89),read32(core,92),read32(core,93),read32(core,90),read32(core,91),read32(core,94),read32(core,95),read32(core,96),read32(core,97),read32(core,98),read32(core,99),read32(core,100),read32(core,101));
     oracle_ok &= expected==0x452c4ae7u && read32(core,88)==24&&!read32(core,89)&&read32(core,90)==3&&!read32(core,91)&&read32(core,92)==2016&&!read32(core,93)&&read32(core,94)==DATA_SAMPLES&&read32(core,95)==DATA_PAYLOAD_BITS&&read32(core,96)==DATA_PAYLOAD_FRAMES&&read32(core,97)==DATA_PAYLOAD_BYTES&&!read32(core,98)&&read32(core,99)==DATA_PAYLOAD_HASH&&read32(core,100)==DATA_PAYLOAD_STUFFED&&read32(core,101)==host.data.bit_hash;
+    printf("IWRAM cache %u words/%u region, exact data tables %s\n",read32(core,122),read32(core,123),overlay_data_ok(core)?"PASS":"FAIL");
+    oracle_ok &= training_n&&overlay_data_ok(core);
     printf("ARM upstream CP mask %x fail %u headers %08x %08x %08x\n",read32(core,115),read32(core,116),read32(core,117),read32(core,118),read32(core,119));
     oracle_ok &= read32(core,115)==7&&!read32(core,116)&&read32(core,117)==0x1fff0010&&read32(core,118)==0x1fff005a&&read32(core,119)==0x1fff805a;
     printf("ARM Ja %u CRC-valid repeats, fail %u, descriptor pair hash %08x\n",read32(core,102),read32(core,103),read32(core,104));
@@ -290,11 +317,24 @@ int main(int argc,char **argv) {
     core->setKeys(core,2); core->runFrame(core); core->setKeys(core,0); core->runFrame(core);
     ok &= read32(core,3)==DONE && read32(core,1)<count;
     core->setKeys(core,1); core->runFrame(core); core->setKeys(core,0);
+#ifdef GBA_NEGOTIATE
+    unsigned restored=0;
+#endif
     for(unsigned i=0;i<2400 && read32(core,3)!=DONE;i++) {
         core->runFrame(core);
         short l[4096],r[4096];
         blip_read_samples(left,l,4096,0); blip_read_samples(right,r,4096,0);
+#ifdef GBA_NEGOTIATE
+        if(!restored&&read32(core,3)==DIAL&&read32(core,121)==0&&read32(core,1)>1000){
+            restored=1;
+            for(unsigned k=0;k<training_n;k++)if(training[k]!=core->busRead32(core,0x03000000+4*k))restored=2;
+        }
+#endif
     }
+#ifdef GBA_NEGOTIATE
+    printf("IWRAM restored all %u training words and reacquired data cache: %s\n",training_n,restored==1&&overlay_data_ok(core)?"PASS":"FAIL");
+    ok &= restored==1&&overlay_data_ok(core);
+#endif
     ok &= read32(core,5)==3 && read32(core,1)==count && read32(core,2)==expected
        && read32(core,4)==0 && read32(core,3)==DONE
        && read32(core,7)==host.source_symbols && read32(core,8)==host.source_crc

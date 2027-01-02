@@ -1,6 +1,6 @@
 from pathlib import Path
 out=['/* Generated variable-length HDLC unstuffing transition table. */',
-     'static const uint16_t unstuff[6][128] ROM_DATA={']
+     'const uint16_t gba_unstuff[6][128] ROM_DATA __attribute__((aligned(4)))={']
 for start in range(6):
     row=[0,0]
     for size in range(1,7):

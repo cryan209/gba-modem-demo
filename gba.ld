@@ -7,9 +7,17 @@ MEMORY {
 SECTIONS {
   .rom : { KEEP(*(.gba_header)) KEEP(*(.text.boot)) *(.romsymbols) *(.rodata.str1.1) *(.romtext) . = ALIGN(4); } > ROM
   .iwram : AT(LOADADDR(.rom) + SIZEOF(.rom)) {
-    __iwram_start = .; *(.text*) *(.rodata*) *(.data*) . = ALIGN(4); __iwram_end = .;
+    __iwram_start = .;
+    /* The analogue/CP receivers and synchronization code are no longer
+       called after CP' qualifies. Their SRAM becomes the data FIR cache. */
+    __training_overlay_start = .;
+    *primary_rx.o(.text*) *sync_rx.o(.text*) *info_rx.o(.text*) *probe_rx.o(.text*)
+    *pcm_train_rx.o(.text*) *dil_rx.o(.text*)
+    . = ALIGN(4); __training_overlay_end = .;
+    *(.text*) *(.rodata*) *(.data*) . = ALIGN(4); __iwram_end = .;
   } > IWRAM
   __iwram_load = LOADADDR(.iwram);
+  __training_overlay_load = __iwram_load + (__training_overlay_start - __iwram_start);
   .bss (NOLOAD) : {
     __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); __bss_end = .;
   } > IWRAM
@@ -19,5 +27,6 @@ SECTIONS {
   __ewram_init_load = LOADADDR(.ewram_init);
   .ewram (NOLOAD) : { *(.ewram) } > EWRAM
   /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) }
+  ASSERT(!DEFINED(tones_overlay_state) || (__training_overlay_end - __training_overlay_start) >= 4736, "data overlay exceeds trained receiver region")
   ASSERT(__bss_end <= 0x03007000, "IWRAM leaves less than 4 KiB stack")
 }

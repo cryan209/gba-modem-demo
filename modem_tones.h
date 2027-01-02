@@ -27,6 +27,14 @@ typedef struct {
     unsigned qpsk_run;
     union {uint32_t word[21];int16_t iq[21][2];} hist;
 } modem_tones_t;
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+/* One physical ARM7 cartridge, switched only after receiver qualification. */
+extern unsigned tones_overlay_state,tones_overlay_words;
+void tones_overlay_reset(void);
+void tones_overlay_tick(void);
+void tones_overlay_begin_data(void);
+unsigned tones_overlay_capacity(void);
+#endif
 void tones_reset(modem_tones_t *s);
 int8_t tones_next(modem_tones_t *s);
 void tones_enter(modem_tones_t *s,unsigned stage);

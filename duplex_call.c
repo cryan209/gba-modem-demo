@@ -368,7 +368,12 @@ static void receive_cp(duplex_call_t *s,int8_t left)
         const uint32_t supported[3]={0x1e10ff17u,0xd047345du,0x88254bb9u};
         if(s->cp.rejected||s->cp.first_hash!=supported[n]||!mask||compat!=(n!=0)||ack!=(n==2)||
            drn!=(n?22:4)||(n==2&&(h!=((s->cp_body[1]&65535u)^0x8000u)||mask!=(s->cp_body[1]>>16))))s->cp_failed=n+1;
-        else{s->cp_body[n]=h|(mask<<16);s->cp_mask|=1u<<n;}
+        else{
+            s->cp_body[n]=h|(mask<<16);s->cp_mask|=1u<<n;
+#if defined(__arm__) && !defined(__APPLE__)
+            if(s->cp_mask==7)tones_overlay_begin_data();
+#endif
+        }
     }else if(t+1==e->end)s->cp_failed=n+1;
     if(s->cp_failed){s->end=s->t;s->stage=DONE;}
 }

@@ -22,7 +22,7 @@ def rrc(t, b):
     return (sin(pi*t*(1-b))+4*b*t*cos(pi*t*(1+b)))/(pi*t*(1-(4*b*t)**2))
 
 def table(name, n, b, beta=0):
-    storage=" RRC_CC_STORAGE"
+    storage=" RRC_CC_STORAGE __attribute__((aligned(4)))"
     out=[f"static const int16_t {name}[64][{n}]{storage}={{"]
     for phase in range(64):
         frac=phase/64

@@ -1434,3 +1434,42 @@ upstream data-stage mean was about 7,137 cycles per block versus
 reads are expensive. It was rejected, and arbitrary QAM keeps the
 faster general FIR. This is a measured hardware-model tradeoff,
 not a claim that every lookup is faster.
+
+## Runtime IWRAM data overlay (v0.26.3)
+
+The ARM7 has only 32 KiB IWRAM. The full-call linker groups the hot
+INFO, probe, synchronization, primary/CP, PCM training and DIL
+receiver functions into a shared 5,700-byte region. Once the actual
+received CP' qualifies (all three upstream CP gates are complete),
+none of those routines will run again in the call. The controller
+copies 4,736 bytes of working tables into that same region, eight words
+per four-sample audio block:
+
+| Table | Bytes |
+| --- | ---: |
+| 64 phases of 21-tap Q14 primary RRC | 2,688 |
+| HDLC CRC-16 byte table | 512 |
+| HDLC bit-unstuff table | 1,536 |
+| Total | 4,736 |
+
+The original tables stay valid until the complete copy is present.
+Reset selects the original tables immediately and restores the entire
+training-code region from its ROM load image in the same bounded
+chunks, during dial tone, before any training can execute. No stack
+or heap expansion and no hardware DMA channel changes are needed.
+The linker rejects a negotiated build if the overlay is too small.
+
+Actual ARM memory was read back in mGBA: all 1,184 data-table words
+match the independent expected tables, then all 1,425 training words
+are restored byte-for-byte on redial. The second complete call
+recovers data and reuses the table overlay; all five DIL profiles
+validate the data overlay, CP reception and HDLC payload.
+
+Mean simultaneous upstream-data work is 6,476.5 versus 6,562.4 cycles
+per four samples (1.3% less); overall DMA batch mean is essentially
+unchanged (52.18% versus 52.16%). Worst batch is 94.54% versus 93.75%,
+with zero missed deadlines. A separate unrolled data FIR loaded into
+IWRAM was tested but not retained because it was slightly slower than
+the existing MAC loop plus fast coefficients. This establishes safe
+phase-specific IWRAM reuse rather than a major immediate speedup.
+All waveform hashes and aligned actual speaker samples remain exact.

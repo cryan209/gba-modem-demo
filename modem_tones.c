@@ -26,6 +26,60 @@ unsigned dil_selection=4;
 #include "qpsk_fir.h"
 #include "probe_lut.h"
 #include "info_fir.h"
+#if defined(GBA_NEGOTIATE) && defined(__arm__) && !defined(__APPLE__)
+extern uint32_t __training_overlay_start[],__training_overlay_end[],__training_overlay_load[];
+extern const uint16_t gba_crc8[256],gba_unstuff[6][128];
+void data_overlay_tables(const uint16_t *crc,const uint16_t *unstuff);
+static const int16_t (*active_rrc)[21]=rrc_primary;
+/* 0: training ready, 1: restoring training, 2: copying data tables, 3: data tables ready. */
+unsigned tones_overlay_state,tones_overlay_words;
+__attribute__((section(".romtext"),noinline)) void tones_overlay_reset(void)
+{
+    active_rrc=rrc_primary;data_overlay_tables(gba_crc8,&gba_unstuff[0][0]);
+    if(tones_overlay_state){tones_overlay_state=1;tones_overlay_words=0;}
+}
+__attribute__((section(".romtext"),noinline)) unsigned tones_overlay_capacity(void)
+{
+    return (unsigned)(__training_overlay_end-__training_overlay_start);
+}
+__attribute__((section(".romtext"),noinline)) void tones_overlay_begin_data(void)
+{
+    if(!tones_overlay_state){tones_overlay_state=2;tones_overlay_words=0;}
+}
+__attribute__((section(".romtext"),noinline)) void tones_overlay_tick(void)
+{
+    unsigned capacity=(unsigned)(__training_overlay_end-__training_overlay_start);
+    if(tones_overlay_state!=1&&tones_overlay_state!=2)return;
+    unsigned restoring=tones_overlay_state==1;
+    unsigned coeff_words=sizeof(rrc_primary)/4;
+    unsigned crc_words=sizeof(gba_crc8)/4;
+    unsigned data_words=coeff_words+crc_words+sizeof(gba_unstuff)/4;
+    unsigned limit=restoring?capacity:data_words;
+    if(capacity<data_words){tones_overlay_state=0;return;}
+    unsigned p=tones_overlay_words,end=p+8;if(end>limit)end=limit;
+    typedef uint32_t alias_word __attribute__((may_alias));
+    const alias_word *coeff=(const alias_word*)rrc_primary;
+    const alias_word *crc=(const alias_word*)gba_crc8,*unstuff=(const alias_word*)gba_unstuff;
+    const alias_word *src;
+    if(restoring)src=__training_overlay_load+p;
+    else if(p<coeff_words)src=coeff+p;
+    else if(p<coeff_words+crc_words)src=crc+p-coeff_words;
+    else src=unstuff+p-coeff_words-crc_words;
+    for(;p<end;p++)__training_overlay_start[p]=*src++;
+    tones_overlay_words=p;
+    if(p==limit){
+        if(restoring)tones_overlay_state=0;
+        else{
+            active_rrc=(const int16_t (*)[21])__training_overlay_start;
+            data_overlay_tables((const uint16_t*)(__training_overlay_start+coeff_words),
+                (const uint16_t*)(__training_overlay_start+coeff_words+crc_words));
+            tones_overlay_state=3;
+        }
+    }
+}
+#else
+#define active_rrc rrc_primary
+#endif
 #define STEP(hz) ((uint32_t)(hz) << 19) /* 2^32 / 8192 */
 #define HALF UINT32_C(0x80000000)
 #define PCM_COUNT(n) (((n)*RATE+7999)/8000)
@@ -520,7 +574,7 @@ static int shaped_next(modem_tones_t *s)
         s->symbol_index++;
     }
     unsigned phase=s->symbol_phase>>7;
-    const int16_t *coeff=rrc_primary[phase];
+    const int16_t *coeff=active_rrc[phase];
     int32_t re=0,im=0;
     if(info){
         const int32_t (*f)[64]=info_fir[phase];
