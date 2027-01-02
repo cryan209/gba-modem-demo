@@ -682,11 +682,18 @@ static int shaped_next(modem_tones_t *s)
         "ldmia %[iq]!, {r4-r6}\n"
         ".irp pair,r4,r5,r6\n"
         "ldrsh %[k], [%[coeff]], #2\n"
+#if defined(__ARM_FEATURE_DSP) && !defined(BAUD_ARM9_BASELINE)
+        /* ARMv5TE and later: select the signed I/Q halfwords directly.
+         * The ARM7TDMI cartridge retains the original sequence below. */
+        "smlabb %[re], \\pair, %[k], %[re]\n"
+        "smlatb %[im], \\pair, %[k], %[im]\n"
+#else
         "mov %[x], \\pair, lsl #16\n"
         "mov %[x], %[x], asr #16\n"
         "mla %[re], %[x], %[k], %[re]\n"
         "mov %[x], \\pair, asr #16\n"
         "mla %[im], %[x], %[k], %[im]\n"
+#endif
         ".endr\n"
         "subs %[groups], %[groups], #1\n"
         "bne 1b"
