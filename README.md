@@ -1835,3 +1835,42 @@ capacity and 4 KiB stack reservation unchanged.
 
 The remaining transient hard-decision queue means that a finite
 call is still not proof of indefinitely sustained arbitrary data.
+
+## Automatic DSP-priority display refresh (v0.36.0)
+
+The full-call ROM defaults to **AUTO** display refresh. Press Start,
+select **UI REFRESH** (the fifth menu item), then press A or Left/Right
+to cycle through three modes:
+
+* **AUTO**: normal refresh at light load, DSP priority when the measured
+  CPU meter reaches 82% or simultaneous data starts. Normal refresh
+  resumes below 72% after data; hysteresis prevents rapid switching.
+* **NORMAL / 32 HZ**: insist on the original graphics update schedule.
+* **DSP PRIORITY / 4 HZ**: reserve processing time for the audio and
+  both receivers, refresh the main meters at approximately 4 Hz and
+  use remaining cycles for logs and visible pages.
+
+Left/Right on the main panel also changes the refresh mode. The DSP
+PRIORITY indicator lights when priority is active. The LCD stays on
+and the display keeps its phase labels; the two data-stage labels use
+packed, whole-row VRAM writes. Priority rendering runs only in spare
+DMA-batch time, with bounded work per batch, and unchanged pages are
+not continually repainted. Receiver telemetry and the recovered-data
+log remain intact. The mode persists across redials and defaults to
+AUTO after a cold boot. The polled-audio diagnostic fallback also
+throttles meters, but retains its separate four-sample scheduler.
+
+On mGBA, the default panel call had 24 queued hard decisions at its
+peak (previously 424), 100 queued PCM samples, zero missed deadlines,
+55.41% average batch CPU and 97.15% worst batch. The simultaneous-data
+CPU meter fell from 95% to 90%. All five profiles with the log visible
+had 24–34 queued decisions with AUTO; the same default profile with
+NORMAL had 449 and with forced DSP PRIORITY had 18. Forced priority
+lowered average CPU for the visible-log call from 57.18% to 55.21%.
+AUTO engaged in at least 119 of 120 video frames during data and the
+menu, shortcut, manual overrides and all logged payloads were tested.
+
+All 7,168 upstream and 12,800 downstream bytes and the generated source
+hash `c5a79321` remain exact. The three audio output paths agree on
+1,201,960 aligned speaker sample values. Sustained indefinite data
+still needs a longer live streaming test.

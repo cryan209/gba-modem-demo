@@ -123,6 +123,7 @@ typedef struct {
     uint32_t up_hdlc_frames,up_hdlc_bytes,up_hdlc_bad,up_hdlc_hash,up_hdlc_logged;
     uint32_t up_tx_prepared,up_tx_missed,overlay_code_source;
     uint32_t up_dec_peak,up_dec_pending;
+    uint32_t ui_refresh_mode,ui_dsp_priority;
 #endif
 } debug_t;
 #define DEBUG (*(volatile debug_t *)0x02000000)
@@ -140,6 +141,8 @@ static unsigned shown_left,shown_right,shown_cpu,shown_pct;
 static unsigned panel_pending,receiver_pending;
 #ifdef GBA_NEGOTIATE
 static unsigned tx_prepared_done;
+enum {REFRESH_AUTO,REFRESH_NORMAL,REFRESH_DSP};
+static unsigned ui_mode,ui_priority,ui_ticks;
 #endif
 static unsigned name_stage[2],name_pos[2],name_row[2];
 
@@ -233,6 +236,9 @@ __attribute__((noinline)) static void signal_update(void)
             if(lane)DEBUG.tx_right_stage=now[lane]==STAGES?DONE:now[lane];
             else DEBUG.tx_left_stage=now[lane]==STAGES?DONE:now[lane];
         }
+#if defined(GBA_NEGOTIATE) && defined(GBA_AUDIO_DMA)
+        if(name_pos[lane]==19){name_pos[lane]=name_row[lane]=0;}
+#endif
         if(name_pos[lane]<18){
             const char *name=now[lane]==STAGES?"ON HOOK":now[lane]==DONE?"SILENCE":
                 now[lane]==UP_DATA?"31K TX LIVE":stage_name[now[lane]];
@@ -437,6 +443,7 @@ __attribute__((section(".romtext"),noinline)) static void draw_duplex(void)
     rect(226,85,4,6,149);rect(234,85,4,6,150);rect(114,69,4,6,151);
     text(8,141,"A DIAL B STOP L/R MUTE",2,1);
     text(8,151,"START MENU SELECT LOG",2,1);
+    PAL[152]=DIM;text(150,151,"DSP PRIORITY",152,1);
     text(184,145,"TIMEOUT",124,1);
 #else
     text(8,145,"A RESTART    B STOP",2,1);
@@ -579,7 +586,7 @@ static void reset(void)
     meter_left=meter_right=meter_blocks=meter_cycles=0;
     shown_left=shown_right=shown_cpu=shown_pct=0;panel_pending=2;receiver_pending=1;
 #ifdef GBA_NEGOTIATE
-    tx_prepared_done=0;
+    tx_prepared_done=0;ui_ticks=0;
 #endif
     name_stage[0]=name_stage[1]=STAGES+1;name_pos[0]=name_pos[1]=name_row[0]=name_row[1]=0;
 
@@ -599,7 +606,7 @@ typedef struct {
     struct {unsigned kind,code,value;} log[256];
     ui_line rows[20];
     unsigned page,head,count,scroll,selected,profile,signal,lab,lab_pos,lab_len;
-    unsigned cursor,lane[2],rx[16],pending,row_ready,render_row,render_part;
+    unsigned cursor,lane[2],rx[16],pending,row_ready,render_row,render_part,dirty;
 } ui_t;
 static ui_t ui __attribute__((section(".ewram")));
 static const char hexes[] __attribute__((section(".romsymbols")))="0123456789ABCDEF";
@@ -618,6 +625,7 @@ static UI_COLD void event(unsigned kind,unsigned code,uint32_t value)
     ui.log[ui.head].kind=kind;ui.log[ui.head].code=code;ui.log[ui.head].value=value;
     ui.head=(ui.head+1)&255;if(ui.count<256)ui.count++;DEBUG.log_events++;
     if(ui.scroll&&ui.scroll<ui.count)ui.scroll++;
+    if(ui.page==UI_LOG)ui.dirty=1;
 }
 static UI_COLD void append_tx(unsigned lane,unsigned stage){event(lane,stage,0);}
 static UI_COLD void ui_reset(void)
@@ -663,22 +671,22 @@ static UI_COLD unsigned log_scan(void)
     }
     return 0;
 }
-static const char *const menu_titles[] __attribute__((section(".romsymbols")))={"DIL PROFILE","RUN FULL CALL","SIGNAL TO LOOP","RUN SIGNAL LOOP"};
+static const char *const menu_titles[] __attribute__((section(".romsymbols")))={"DIL PROFILE","RUN FULL CALL","SIGNAL TO LOOP","RUN SIGNAL LOOP","UI REFRESH"};
 static UI_COLD void row_build(unsigned n)
 {
     ui_line *l=&ui.rows[n];
     if(ui.page==UI_MENU){
         if(n==0)line(l,"BAUD MODEM / LAB MENU",1);
         else if(n==2)line(l,"UP/DOWN ITEM  LEFT/RIGHT CHANGE",2);
-        else if(n==4||n==7||n==10||n==13){
-            unsigned i=n==4?0:n==7?1:n==10?2:3;
+        else if(n==4||n==7||n==10||n==13||n==16){
+            unsigned i=n==4?0:n==7?1:n==10?2:n==13?3:4;
             line(l,menu_titles[i],ui.selected==i?5:1);
             l->text[28]=ui.selected==i?'<':' ';
         }else if(n==5)line(l,dil_profiles[ui.profile].name,5);
         else if(n==8)line(l,"A - APPLY PROFILE AND DIAL",2);
         else if(n==11)line(l,stage_name[ui.signal],5);
-        else if(n==14)line(l,"A - START / B - STOP",2);
-        else if(n==16)line(l,"LOOPS ARE TX ONLY - NO RX CLAIM",2);
+        else if(n==14)line(l,"A START TX-ONLY / B STOP",2);
+        else if(n==17)line(l,ui_mode==REFRESH_AUTO?"AUTO / LOAD BASED":ui_mode==REFRESH_NORMAL?"NORMAL / 32 HZ":"DSP PRIORITY / 4 HZ",5);
         else if(n==18)line(l,"START BACK  SELECT LOG",1);
         else line(l,"",2);
     }else{
@@ -714,11 +722,17 @@ static UI_COLD void row_build(unsigned n)
 }
 /* Page 1 is independent of the live panel. Draw five characters per slice,
  * never redraw the whole screen inside an audio deadline. */
-static UI_COLD void aux_step(void)
+static UI_COLD unsigned aux_step(void)
 {
-    if(!ui.page)return;
+    if(!ui.page)return 0;
+    /* In priority mode stop repainting an unchanged complete page.
+     * New events or input mark it dirty; finish an in-flight pass. */
+    if(!ui.render_row&&!ui.render_part&&!ui.row_ready){
+        if(ui_priority&&!ui.dirty)return 0;
+        ui.dirty=0;
+    }
     unsigned row=ui.render_row,part=ui.render_part,yy=row&7;
-    if(!part&&!yy&&!ui.row_ready){row_build(row>>3);ui.row_ready=1;return;}
+    if(!part&&!yy&&!ui.row_ready){row_build(row>>3);ui.row_ready=1;return 1;}
     const ui_line *l=&ui.rows[row>>3];
     volatile uint16_t *v=VRAM+0x5000+row*120+part*15;
     for(unsigned j=0;j<5;j++){
@@ -730,10 +744,11 @@ static UI_COLD void aux_step(void)
         *v++=(bits&16)?ink:0;
     }
     if(++ui.render_part==8){ui.render_part=0;if(++ui.render_row==160)ui.render_row=0;if(!(ui.render_row&7))ui.row_ready=0;}
+    return 1;
 }
 static UI_COLD void ui_show(unsigned page)
 {
-    ui.page=page;ui.cursor=ui.row_ready=ui.render_row=ui.render_part=0;DISPCNT=0x0404|(page?0x10:0);
+    ui.page=page;ui.cursor=ui.row_ready=ui.render_row=ui.render_part=0;ui.dirty=1;DISPCNT=0x0404|(page?0x10:0);
     DEBUG.ui_page=page;
 }
 static UI_COLD void lab_begin(void)
@@ -759,33 +774,96 @@ static UI_COLD void lab_sample(int8_t *l,int8_t *r)
     int8_t x=tones_render(&tones.caller.m);
     *l=x;*r=x;ui.lab_pos++;
 }
+/* AUTO uses hysteresis around 80% and proactively prioritizes the
+ * simultaneous data phase. Manual modes remain available. */
+static UI_COLD void refresh_policy(void)
+{
+    unsigned old=ui_priority;
+    if(ui_mode==REFRESH_DSP)ui_priority=1;
+    else if(ui_mode==REFRESH_NORMAL)ui_priority=0;
+    else if(tones.stage==UP_DATA||shown_pct>=82)ui_priority=1;
+    else if(shown_pct<=72)ui_priority=0;
+    DEBUG.ui_refresh_mode=ui_mode;DEBUG.ui_dsp_priority=ui_priority;
+    PAL[152]=ui_priority?LIT_L:DIM;
+    if(old!=ui_priority||!ui_priority||!(ui_ticks&7))panel_pending=2;
+    ui_ticks++;
+}
+static UI_COLD void refresh_change(int dir)
+{
+    ui_mode=(ui_mode+3+dir)%3;refresh_policy();ui.dirty=1;
+}
+#ifdef GBA_AUDIO_DMA
+#include "data_label_rows.h"
+/* Update a complete 108-pixel row for each active data label.  Four
+ * mode-4 pixels per word; this costs much less than 18 tiny glyph calls. */
+static UI_COLD void fast_data_label(void)
+{
+    for(unsigned lane=0;lane<2;lane++){
+        unsigned stage=lane?DATA:UP_DATA;
+        if(lane_stage(lane?&tones.answer:&tones.caller)!=stage)continue;
+        if(name_stage[lane]!=stage||name_pos[lane]!=18){
+            if(name_stage[lane]!=stage||name_pos[lane]!=19){
+                name_stage[lane]=stage;name_pos[lane]=19;name_row[lane]=0;
+            }
+            unsigned row=name_row[lane];
+            const uint32_t *src=data_label_rows[lane][row];
+            volatile uint32_t *dst=(volatile uint32_t*)(VRAM+(103+row)*120+4+lane*60);
+            for(unsigned k=0;k<27;k++)dst[k]=src[k];
+            if(++name_row[lane]==7){name_row[lane]=0;name_pos[lane]=18;}
+            if(lane)DEBUG.tx_right_stage=stage;else DEBUG.tx_left_stage=stage;
+            return;
+        }
+    }
+}
+#endif
+#ifdef GBA_AUDIO_DMA
+/* Give the DSP first refusal on spare cycles. Rendering is still
+ * chunked, and log collection catches up when there is headroom. */
+static UI_COLD void ui_priority_step(uint16_t begin)
+{
+    for(unsigned i=0;i<(ui.page==UI_MENU?4u:2u)&&(uint16_t)(TM2D-begin)<27000;i++){
+        if(panel_pending){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
+        else if(ui.pending)ui.pending=log_scan();
+        else if(ui.page){if(!aux_step())break;}
+        else if(tones.stage==UP_DATA&&
+                (name_stage[0]!=UP_DATA||name_stage[1]!=DATA||name_pos[0]!=18||name_pos[1]!=18))fast_data_label();
+        else if(name_pos[0]!=18||name_pos[1]!=18||
+                name_stage[0]!=(tones.stage==DONE?STAGES:lane_stage(&tones.caller))||
+                name_stage[1]!=(tones.stage==DONE?STAGES:lane_stage(&tones.answer)))signal_update();
+        else break;
+    }
+}
+#endif
 static UI_COLD void ui_keys(unsigned edge)
 {
     if(edge&8){ui_show(ui.page==UI_MENU?UI_PANEL:UI_MENU);return;}
     if(edge&4){ui_show(ui.page==UI_LOG?UI_PANEL:UI_LOG);return;}
     if(ui.page==UI_MENU){
-        if(edge&64)ui.selected=(ui.selected+3)&3;
-        if(edge&128)ui.selected=(ui.selected+1)&3;
+        if(edge&64)ui.selected=ui.selected?ui.selected-1:4;
+        if(edge&128)ui.selected=ui.selected==4?0:ui.selected+1;
         if(edge&48){
             int d=edge&16?1:-1;
             if(ui.selected==0)ui.profile=(ui.profile+5+d)%5;
+            if(ui.selected==4)refresh_change(d);
             if(ui.selected==2){
                 int n=(int)ui.signal+d;if(n<0)n=DONE-1;if(n>=DONE)n=0;ui.signal=n;
                 while(!stage_samples[ui.signal]){n=(int)ui.signal+d;if(n<0)n=DONE-1;if(n>=DONE)n=0;ui.signal=n;}
             }
         }
         if(edge&2)ui_show(UI_PANEL);
-        if(edge&1){
+        if((edge&1)&&ui.selected==4)refresh_change(1);
+        else if(edge&1){
             dil_selection=ui.profile;DEBUG.selected_profile=dil_selection;
             if(ui.selected==2||ui.selected==3)lab_begin();
             else {reset();ui_reset();ui_show(UI_PANEL);}
         }
-        ui.cursor=ui.row_ready=ui.render_row=ui.render_part=0;DEBUG.menu_profile=ui.profile;DEBUG.menu_signal=ui.signal;DEBUG.menu_item=ui.selected;return;
+        ui.cursor=ui.row_ready=ui.render_row=ui.render_part=0;ui.dirty=1;DEBUG.menu_profile=ui.profile;DEBUG.menu_signal=ui.signal;DEBUG.menu_item=ui.selected;return;
     }
+    if(ui.page==UI_PANEL&&(edge&48)){refresh_change(edge&16?1:-1);return;}
     if(ui.page==UI_LOG){
         if((edge&64)&&ui.scroll+1<ui.count)ui.scroll++;
         if((edge&128)&&ui.scroll)ui.scroll--;
-        if(edge&192)ui.cursor=ui.row_ready=ui.render_row=ui.render_part=0;
+        if(edge&192){ui.cursor=ui.row_ready=ui.render_row=ui.render_part=0;ui.dirty=1;}
     }
     if(edge&1){reset();ui_reset();}
     if(edge&2){ui.lab=0;tones.stage=DONE;status(DONE);}
@@ -798,8 +876,9 @@ void gba_main(void)
     DEBUG.magic=0; DEBUG.repeats=0;
     #ifdef GBA_NEGOTIATE
     intro_logo();
-    ui.page=ui.cursor=ui.selected=ui.render_row=ui.render_part=ui.row_ready=0;ui.profile=4;ui.signal=DIL;
+    ui.page=ui.cursor=ui.selected=ui.render_row=ui.render_part=ui.row_ready=0;ui.dirty=1;ui.profile=4;ui.signal=DIL;
     DEBUG.ui_page=0;DEBUG.selected_profile=DEBUG.menu_profile=4;DEBUG.menu_signal=DIL;
+    ui_mode=REFRESH_AUTO;ui_priority=0;DEBUG.ui_refresh_mode=ui_mode;DEBUG.ui_dsp_priority=0;
     for(unsigned i=0;i<240*160/2;i++)VRAM[0x5000+i]=0;
 #endif
     draw(); reset();
@@ -945,11 +1024,20 @@ void gba_main(void)
             if(shown_cpu>20)shown_cpu=20;
             if(shown_pct>100)shown_pct=100;
             meter_left=meter_right=meter_blocks=meter_cycles=0;
+#ifdef GBA_NEGOTIATE
+            refresh_policy();receiver_pending=1;
+#else
             panel_pending=2;receiver_pending=1;
+#endif
         }
         #ifdef GBA_NEGOTIATE
         /* The brief Sd/Sd-bar overlap shares the primary TX and sync RX
          * budget. Leave the panel/log pending until that boundary passes. */
+#ifdef GBA_AUDIO_DMA
+        if(ui_priority){
+            if(receiver_pending&&(uint16_t)(TM2D-began)<3000)goto update_receiver;
+        }else
+#endif
         if(tones.stage==SD||tones.stage==SD_BAR
 #if defined(GBA_AUDIO_DMA)
             ||(tones.stage!=DONE&&up_queue.write-up_queue.read>96)
@@ -964,6 +1052,9 @@ void gba_main(void)
         if(panel_pending&&(uint16_t)(TM2D-began)<6144){if(panel_pending==2)panel_levels();else panel_cpu();panel_pending--;}
 #endif
         else if(receiver_pending&&(uint16_t)(TM2D-began)<3000){
+#if defined(GBA_NEGOTIATE) && defined(GBA_AUDIO_DMA)
+            update_receiver:
+#endif
             receiver_panel_update();receiver_pending=0;
 #ifdef GBA_NEGOTIATE
             ui.pending=1;
@@ -1018,7 +1109,11 @@ void gba_main(void)
                 while((uint16_t)(TM2D-batch_began)<(tones.caller.m.stage==UP_B1||tones.caller.m.stage==UP_DATA?29900:28000)&&tones_prep_up(&tones.caller.m)){}
                 tx_prepared_done=tones_up_prepared()>=UP_DATA_N/8;
             }
-            if(up_queue.write-up_queue.read<=96&&(name_pos[0]<18||name_pos[1]<18)&&(uint16_t)(TM2D-batch_began)<28600)signal_update();
+            if(up_queue.write-up_queue.read<=96&&(uint16_t)(TM2D-batch_began)<28200){
+                if(ui_priority&&tones.stage==UP_DATA&&
+                    (name_stage[0]!=UP_DATA||name_stage[1]!=DATA||name_pos[0]!=18||name_pos[1]!=18))fast_data_label();
+                else if(!ui_priority&&(name_pos[0]!=18||name_pos[1]!=18))signal_update();
+            }
             while(up_queue.read!=up_queue.write&&(uint16_t)(TM2D-batch_began)<((tones.up_qam.symbol<88||tones.up_qam.symbol>=92)?31000:29900)&&tones.stage!=DONE)
                 if(!duplex_drain_up(&tones))break;
             unsigned dlag=tones.up_qam.dec_write-tones.up_qam.dec_read;
@@ -1027,6 +1122,12 @@ void gba_main(void)
                 if(!up_qam_drain_decision(&tones.up_qam))break;
             unsigned used=(uint16_t)(TM2D-drain_start);
             meter_cycles+=used;sum_cycles+=used;
+        }
+#endif
+#ifdef GBA_NEGOTIATE
+        if(ui_priority&&(uint16_t)(TM2D-batch_began)<27000){
+            unsigned ui_began=TM2D;ui_priority_step(batch_began);
+            unsigned used=(uint16_t)(TM2D-ui_began);meter_cycles+=used;sum_cycles+=used;
         }
 #endif
         DEBUG.crc=crc;DEBUG.peak=peak_block;

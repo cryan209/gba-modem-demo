@@ -97,9 +97,9 @@ $(BUILD)/info_rx.o: info_rx.c info_rx.h sine256.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/v21_rx.o: v21_rx.c v21_rx.h | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
-aux_font_rows.h: gen_aux_font.py font5x7.h
+aux_font_rows.h data_label_rows.h: gen_aux_font.py font5x7.h
 	python3 gen_aux_font.py
-$(BUILD)/gba_main.o: gba_main.c aux_font_rows.h tx_frame_log.h modem_tones.h demo.h duplex_call.h up_qam_rx.h up_bits.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h cp_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h font5x7.h $(FIXTURES) $(BUILD)/audio-dma-$(AUDIO_DMA)-$(DMA_HALT) | $(BUILD)
+$(BUILD)/gba_main.o: gba_main.c aux_font_rows.h data_label_rows.h tx_frame_log.h modem_tones.h demo.h duplex_call.h up_qam_rx.h up_bits.h v21_rx.h info_rx.h probe_rx.h sync_rx.h primary_rx.h cp_rx.h pcm_train_rx.h dil_rx.h phase4_rx.h data_rx.h font5x7.h $(FIXTURES) $(BUILD)/audio-dma-$(AUDIO_DMA)-$(DMA_HALT) | $(BUILD)
 	$(CC_ARM) $(CFLAGS_ARM) -c $< -o $@
 $(BUILD)/baud-modem.elf: $(BUILD)/boot.o $(BUILD)/modem_tones.o $(BUILD)/gba_main.o $(DUPLEX_OBJ) gba.ld
 	$(LD_ARM) $(if $(filter 1,$(NEGOTIATE)),--gc-sections,) -T gba.ld -Map $(BUILD)/baud-modem.map $(filter %.o,$^) -o $@
